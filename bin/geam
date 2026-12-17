@@ -17,7 +17,7 @@ set -euo pipefail
 # The GitHub repo, owner/name: the one place it is written. Images, releases and the plugin all follow it.
 GEAM_GITHUB=korvyashka/geam
 # A release sets this (scripts/release.sh bump); an installed geam pulls the image of its own version.
-GEAM_VERSION=dev
+GEAM_VERSION=0.1.0
 
 GEAM_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/geam"
