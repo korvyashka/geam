@@ -21,6 +21,18 @@ async function openFile(page: Page, name: string) {
   await expect(page.locator(".editor.modified .view-lines")).toBeVisible();
 }
 
+/** Wait until the comments' boxes have their heights (measured after they are drawn): the code below them moves until then. */
+const settled = (page: Page) =>
+  page.evaluate(async () => {
+    const e = (window as any).geam.diffEditor().getModifiedEditor();
+    for (let last = -1, same = 0; same < 20; ) {
+      await new Promise(requestAnimationFrame);
+      const h = e.getContentHeight();
+      same = h === last ? same + 1 : 0;
+      last = h;
+    }
+  });
+
 /** Screen point of a 1-based line/column on the new side, from Monaco itself (tokens merge, so text search is unreliable). */
 async function pointAt(page: Page, line: number, column: number) {
   return page.evaluate(
@@ -561,12 +573,19 @@ test("clicking a line number low on the screen opens a comment there, even when 
   await page.setViewportSize({ width: 1500, height: 420 });
   await openReview(page);
   await openFile(page, "main.py");
+  await settled(page);
   // leave the last visible line half cut off: Monaco scrolls it into view on mouse down
   await page.evaluate(() => {
     const e = (window as any).geam.diffEditor().getModifiedEditor();
     e.setScrollTop(e.getScrollTop() + 9);
   });
-  await page.locator(".editor.modified .line-numbers").last().click();
+  // the lowest number on the screen; Monaco reuses its rows, so the last one in the page can be any of them
+  const numbers = page.locator(".editor.modified .line-numbers");
+  const lowest = await numbers.evaluateAll((els) => {
+    const tops = els.map((e) => e.getBoundingClientRect().top);
+    return tops.indexOf(Math.max(...tops));
+  });
+  await numbers.nth(lowest).click();
   const draft = page.locator(".geam-thread", { hasText: "New" });
   await expect(draft).toBeVisible();
   await button(draft, "Cancel").click();

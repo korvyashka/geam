@@ -18,9 +18,18 @@ async function openFile(page: Page, name: string) {
 
 /** The text the page shows for the file in view (other specs leave long comments here: the end can be off screen). */
 const shownText = (page: Page) => page.evaluate(() => (window as any).geam.diffEditor().getModifiedEditor().getValue() as string);
-/** Scroll the new side to a line, so its number is drawn. */
-const reveal = (page: Page, line: number) =>
-  page.evaluate((line) => (window as any).geam.diffEditor().getModifiedEditor().revealLineInCenter(line), line);
+/**
+ * Scroll the new side to a line and say whether its number has the bar. The comments' boxes get their heights
+ * after they are drawn, and can push the line off the screen again: so poll this, it scrolls each time.
+ */
+const barAt = (page: Page, line: number) =>
+  page.evaluate(async (line) => {
+    (window as any).geam.diffEditor().getModifiedEditor().revealLineInCenter(line);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const number = [...document.querySelectorAll(".editor.modified .line-numbers")].find((e) => e.textContent === String(line));
+    return number ? (number.classList.contains("geam-since-line") ? "bar" : "no bar") : "not drawn";
+  }, line);
 
 /** The colour a CSS variable of the page resolves to, as the browser writes it (rgb(...)). */
 const cssColor = (page: Page, v: string) =>
@@ -59,7 +68,7 @@ test("a file changed since you viewed it: a bar beside each changed line, a badg
     await expect(badge("util.py")).toBeVisible();
     await expect(badge("util.py")).toHaveAttribute("title", /changed since you viewed it/);
     await expect(page.locator("#files .since")).toHaveCount(1);
-    await reveal(page, 2);
+    await expect.poll(() => barAt(page, 2)).toBe("bar");
     await expect(bars).toHaveCount(1);
     await expect(bars).toHaveText("2");
     await page.screenshot({ path: "/results/since-viewed.png" });
@@ -82,13 +91,13 @@ test("a file changed since you viewed it: a bar beside each changed line, a badg
 
     // tick it again: a new look, the bars and the badge go
     await openFile(page, "util.py");
-    await reveal(page, 2);
+    await expect.poll(() => barAt(page, 2)).toBe("bar");
     await expect(bars).toHaveCount(1);
     await page.locator("#viewed").check();
     await expect(page.locator("#files .since")).toHaveCount(0);
     await openFile(page, "util.py");
     await expect.poll(() => shownText(page)).toContain("Say hello, loudly.");
-    await reveal(page, 2);
+    await expect.poll(() => barAt(page, 2)).toBe("no bar");
     await expect(bars).toHaveCount(0);
   } finally {
     writeFileSync(UTIL, orig);
