@@ -1,0 +1,31 @@
+{
+  "still": {
+    "16": {
+      "halve": 32
+    },
+    "32": "candidates/small32-still-64-s7-04-s7-00.png",
+    "64": "candidates/still-64-s7-04.png"
+  },
+  "walk": {
+    "32": [
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-01.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-02.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-03.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-04.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-05.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-06.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-07.png",
+      "candidates/walk-small32-still-64-s7-04-s7-00-s7-08.png"
+    ],
+    "64": [
+      "candidates/walk-still-64-s7-04-s7-01.png",
+      "candidates/walk-still-64-s7-04-s7-02.png",
+      "candidates/walk-still-64-s7-04-s7-03.png",
+      "candidates/walk-still-64-s7-04-s7-04.png",
+      "candidates/walk-still-64-s7-04-s7-05.png",
+      "candidates/walk-still-64-s7-04-s7-06.png",
+      "candidates/walk-still-64-s7-04-s7-07.png",
+      "candidates/walk-still-64-s7-04-s7-08.png"
+    ]
+  }
+}

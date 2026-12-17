@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- B, behind the glass: the pane is the icon; the sparrow sits behind it, tinted, with the shine over it -->
+  <defs><clipPath id="pane"><rect x="5" y="5" width="54" height="54" rx="11"/></clipPath></defs>
+  <rect x="5" y="5" width="54" height="54" rx="11" fill="#b4f0ec"/>
+  <g clip-path="url(#pane)">
+    <ellipse cx="28" cy="60" rx="23" ry="17" fill="#c48a52"/>
+    <path d="M10 52 Q22 44 36 50 Q26 58 10 60 Z" fill="#9a6537"/>
+    <circle cx="33" cy="30" r="14" fill="#c48a52"/>
+    <ellipse cx="38" cy="39" rx="11" ry="7.5" fill="#f4dfbd"/>
+    <circle cx="39" cy="27" r="3.4" fill="#2a1c12"/>
+    <path d="M46 26.5 L55 30.5 L46 34.5 Z" fill="#e8a33d"/>
+    <rect x="0" y="0" width="64" height="64" fill="#b4f0ec" opacity=".3"/>
+    <g fill="#fff" opacity=".9">
+      <path d="M14 5 L24 5 L5 28 L5 16 Z"/>
+      <path d="M28 5 L32 5 L5 37.5 L5 33 Z"/>
+    </g>
+  </g>
+  <rect x="5" y="5" width="54" height="54" rx="11" fill="none" stroke="#2a1c12" stroke-width="3.5"/>
+</svg>

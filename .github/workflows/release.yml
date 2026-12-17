@@ -1,0 +1,131 @@
+# A release, on demand only: Actions → release → Run workflow, on main, with the version (X.Y.Z, no v).
+# CHANGELOG.md must have a section for it first: its text becomes the release notes.
+#
+#   1. the tests (test.yml), and nothing else happens unless they pass
+#   2. the version checked: new, with notes, and bin/geam's GEAM_GITHUB naming this repo
+#   3. a commit "Release vX.Y.Z" setting the plugin's version and bin/geam's, and its tag
+#   4. the images, on ghcr.io: geam for linux/amd64 + linux/arm64, geam-tb (terminal-browser) for amd64,
+#      each tagged X.Y.Z and latest (a pre-release, X.Y.Z-pre, does not move latest)
+#   5. the commit and tag pushed, then the GitHub Release: the notes, install.sh and geam attached
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, X.Y.Z (no v). CHANGELOG.md needs a '## X.Y.Z' section."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # the release commit, its tag and the GitHub Release
+      packages: write # the images on ghcr.io
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the version, its notes and the repo
+        id: vars
+        run: |
+          scripts/release.sh check "$VERSION"
+          scripts/release.sh vars >> "$GITHUB_OUTPUT"
+          github=$(scripts/release.sh vars | sed -n 's/^github=//p')
+          if [ "${github,,}" != "${GITHUB_REPOSITORY,,}" ]; then
+            echo "::error::bin/geam's GEAM_GITHUB is $github but this repo is $GITHUB_REPOSITORY: set GEAM_GITHUB (one line) to this repo"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" != branch ]; then
+            echo "::error::run the release on a branch (main), not on $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::v$VERSION is released already"
+            exit 1
+          fi
+          case $VERSION in
+            *-*) echo "latest=" >> "$GITHUB_OUTPUT"; echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "latest=latest" >> "$GITHUB_OUTPUT"; echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: The release commit (plugin version) and its tag, pushed after the images
+        run: |
+          scripts/release.sh bump "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$VERSION"
+          git tag -a "v$VERSION" -m "geam $VERSION"
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: geam image (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: app
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image }}:${{ inputs.version }}
+            ${{ steps.vars.outputs.latest && format('{0}:latest', steps.vars.outputs.image) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=geam: code review in one window
+
+      - name: terminal-browser image (linux/amd64, the only build terminal-browser ships)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/terminal-browser.Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.tb_image }}:${{ inputs.version }}
+            ${{ steps.vars.outputs.latest && format('{0}:latest', steps.vars.outputs.tb_image) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ inputs.version }}
+
+      - name: Push the release commit and its tag
+        run: git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/v$VERSION"
+
+      - name: GitHub Release, with install.sh and geam
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ steps.vars.outputs.prerelease }}
+        run: |
+          scripts/release.sh notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          scripts/release.sh assets "$VERSION" "$RUNNER_TEMP/assets"
+          flags=()
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "v$VERSION" --verify-tag --title "geam $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
+            "$RUNNER_TEMP/assets/install.sh" "$RUNNER_TEMP/assets/geam"

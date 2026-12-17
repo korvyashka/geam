@@ -1,0 +1,586 @@
+#!/usr/bin/env bash
+# geam: code review in one window. Everything runs in Docker; this script only drives `docker`.
+#
+#   geam start [BASE]     start a review of the current repo (or worktree) and open the window
+#   geam start --in-herdr [BASE]   the same, shown in a herdr pane beside this one (terminal-browser)
+#   geam reply ID [TEXT]  answer a question in thread ID (text from stdin when omitted); from any folder
+#   geam hook prompt|tool|stop  the Claude Code hooks (hooks/hooks.json): hook JSON on stdin
+#   geam open | url       reopen the window | print its address
+#   geam stop             end the review (threads stay saved)
+#   geam status           list running reviews
+#   geam version          this geam's version, and the image it uses
+#   geam pull             fetch the image (installed geam)
+#   geam build            build the image (from a source checkout)
+#   geam uninstall        remove the command and the images; asks before deleting the saved reviews
+set -euo pipefail
+
+# The GitHub repo, owner/name: the one place it is written. Images, releases and the plugin all follow it.
+GEAM_GITHUB=korvyashka/geam
+# A release sets this (scripts/release.sh bump); an installed geam pulls the image of its own version.
+GEAM_VERSION=dev
+
+GEAM_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/geam"
+REGISTRY="ghcr.io/$(printf '%s' "${GEAM_GITHUB%%/*}" | tr '[:upper:]' '[:lower:]')"
+# From a source checkout geam builds its images from it, as a developer wants; anywhere else (installed by
+# install.sh, or the plugin's copy) it pulls the release's images from the registry.
+CHECKOUT=""
+[ -e "$GEAM_HOME/.git" ] && [ -f "$GEAM_HOME/Dockerfile" ] && CHECKOUT=1
+if [ -n "$CHECKOUT" ]; then
+  IMAGE="${GEAM_IMAGE:-geam:latest}"
+  TB_IMAGE="${GEAM_TB_IMAGE:-geam-tb:latest}"
+else
+  tag=$GEAM_VERSION
+  [ "$tag" = dev ] && tag=latest
+  IMAGE="${GEAM_IMAGE:-$REGISTRY/geam:$tag}"
+  TB_IMAGE="${GEAM_TB_IMAGE:-$REGISTRY/geam-tb:$tag}"
+fi
+
+die() { echo "geam: $*" >&2; exit 1; }
+
+repo_root() { git rev-parse --show-toplevel 2>/dev/null || die "not inside a git repository"; }
+key_for() { printf '%s' "$1" | sha1sum | cut -c1-12; }
+container_for() { echo "geam-$(key_for "$1")"; }
+
+# The virtualenv whose packages basedpyright should see (read-only), or nothing.
+# GEAM_VENV wins. Otherwise every candidate is gathered and the one with the most installed packages is
+# used: poetry can report a fresh, empty env while the real one sits beside it (seen with poetry).
+find_venv() {
+  local repo=$1 main=$2 v name best="" best_n=0 n
+  [ -n "${GEAM_VENV:-}" ] && [ -d "$GEAM_VENV/lib" ] && { echo "$GEAM_VENV"; return; }
+  local cands=("$repo/.venv" "$main/.venv")
+  if command -v poetry >/dev/null; then
+    for d in "$repo" "$main"; do
+      v=$(cd "$d" && timeout 20 poetry env info -p 2>/dev/null || true)
+      [ -n "$v" ] && cands+=("$v")
+    done
+    name=$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "$main/pyproject.toml" 2>/dev/null | head -1)
+    name=${name:-$(basename "$main")}
+    name=$(echo "$name" | tr 'A-Z_.' 'a-z--')
+    for v in "$HOME/.cache/pypoetry/virtualenvs/$name"-*-py* "$HOME/.cache/pypoetry/virtualenvs/$(basename "$main" | tr 'A-Z_.' 'a-z--')"-*-py*; do
+      cands+=("$v")
+    done
+  fi
+  for v in "${cands[@]}"; do
+    [ -d "$v/lib" ] || continue
+    n=$(ls "$v"/lib/python*/site-packages 2>/dev/null | wc -l)
+    [ "$n" -gt "$best_n" ] && { best=$v; best_n=$n; }
+  done
+  [ "$best_n" -gt 20 ] && echo "$best"
+}
+
+# The pull request's base branch, when gh knows one: the base GitHub itself would show.
+pr_base() {
+  command -v gh >/dev/null || return 0
+  local b
+  b=$(cd "$1" && timeout 10 gh pr view --json baseRefName -q .baseRefName 2>/dev/null || true)
+  [ -n "$b" ] && git -C "$1" rev-parse -q --verify "origin/$b" >/dev/null && echo "origin/$b"
+  return 0
+}
+
+port_of() { docker port "$1" 7777/tcp 2>/dev/null | head -1 | sed 's/.*://'; }
+
+url_of() {
+  local name=$1 dir=$2
+  echo "http://127.0.0.1:$(port_of "$name")/?t=$(cat "$dir/token")"
+}
+
+# The browser for the window: GEAM_BROWSER, else the first Chromium-based one found (they all take --app).
+BROWSERS=(google-chrome google-chrome-stable chromium chromium-browser microsoft-edge brave-browser)
+find_browser() {
+  local b
+  if [ -n "${GEAM_BROWSER:-}" ]; then command -v "$GEAM_BROWSER" && return; return 1; fi
+  for b in "${BROWSERS[@]}"; do command -v "$b" && return; done
+  return 1
+}
+
+# ---- The window's icon in the desktop's dock / taskbar. A desktop shows a window under the icon of the desktop
+# entry that names it; without one it scales up the page's small favicon. So the app icon and two such entries
+# go into the user's data folder. Nothing here may fail or print: the window opens without it too.
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+ICON_SIZES=(16 32 48 64 128 192 256 512)
+# which image the icons came from, when they came from one
+ICON_STAMP="$STATE_ROOT/icon-image"
+
+# The files, under $DATA_HOME, each with its source in src/web/icon: "<file> <source>" lines
+icon_files() {
+  local s
+  for s in "${ICON_SIZES[@]}"; do echo "icons/hicolor/${s}x$s/apps/geam.png geam-$s.png"; done
+  echo "icons/hicolor/scalable/apps/geam.svg geam.svg"
+}
+
+# The desktop entries, each with the window name it matches. X11: the class, from --class. Wayland: the app id;
+# Chromium 156 ignores --class there and makes one from the address and the profile's folder (measured), newer
+# ones take it from --class too (their source). Edge's and Brave's own app ids on Wayland are not known.
+desktop_entries() {
+  echo "applications/geam.desktop geam"
+  echo "applications/geam-wayland.desktop chrome-127.0.0.1__-Default"
+}
+
+# Not a launcher (NoDisplay): Exec does nothing, but has to be a command that exists or the entry is ignored.
+desktop_entry() {
+  printf '%s\n' "[Desktop Entry]" Type=Application Name=geam "Comment=Code review in one window" Icon=geam \
+    "StartupWMClass=$1" NoDisplay=true Exec=true Terminal=false StartupNotify=false
+}
+
+# Put file $1 at $2 unless the same is there; says so in `changed`.
+put_file() {
+  cmp -s "$1" "$2" && return
+  mkdir -p "$(dirname "$2")" && cp "$1" "$2.geam-new" && chmod 644 "$2.geam-new" && mv -f "$2.geam-new" "$2" && changed=1
+}
+
+# Tell the desktop. Caches are refreshed, never made: a new icon cache would hide the icons other programs add
+# later. Without one the desktop looks at the folder's time.
+refresh_desktop() {
+  local icons=$DATA_HOME/icons/hicolor apps=$DATA_HOME/applications
+  if [ -d "$icons" ]; then touch "$icons"; fi
+  if [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache; then gtk-update-icon-cache -q -t -f "$icons"; fi
+  if [ -f "$apps/mimeinfo.cache" ] && command -v update-desktop-database; then update-desktop-database -q "$apps"; fi
+}
+
+install_icon() {
+  local src=$GEAM_HOME/src/web/icon tmp id="" missing="" changed="" file from
+  tmp=$(mktemp -d) || return 0
+  if [ ! -f "$src/geam.svg" ]; then
+    # an installed geam is this one file: the icons are in its image, read once per image
+    src=$tmp
+    id=$(docker image inspect -f '{{.Id}}' "$IMAGE") || id=""
+    while read -r file _; do [ -f "$DATA_HOME/$file" ] || missing=1; done < <(icon_files)
+    if [ -n "$missing" ] || [ "$id" != "$(cat "$ICON_STAMP")" ]; then
+      timeout 20 docker run --rm --network none --entrypoint tar "$IMAGE" -C /app/src/web/icon -c . | tar -x -C "$tmp"
+      # no icons came (an older image): an entry without its icon would be worse than none
+      [ -f "$tmp/geam.svg" ] || { rm -rf "$tmp"; return 0; }
+    else src=""; fi
+  fi
+  if [ -n "$src" ]; then
+    while read -r file from; do put_file "$src/$from" "$DATA_HOME/$file"; done < <(icon_files)
+    if [ -n "$id" ]; then mkdir -p "$STATE_ROOT" && printf '%s\n' "$id" > "$ICON_STAMP"; fi
+  fi
+  while read -r file from; do
+    desktop_entry "$from" > "$tmp/entry"
+    put_file "$tmp/entry" "$DATA_HOME/$file"
+  done < <(desktop_entries)
+  rm -rf "$tmp"
+  [ -z "$changed" ] || refresh_desktop
+}
+
+remove_icon() {
+  local file gone=""
+  rm -f "$ICON_STAMP"
+  while read -r file _; do
+    [ -f "$DATA_HOME/$file" ] || continue
+    rm -f "$DATA_HOME/$file" && gone=1
+  done < <(icon_files; desktop_entries)
+  [ -n "$gone" ] || return 0
+  refresh_desktop >/dev/null 2>&1 || true
+  echo "geam: removed the window's icon from $DATA_HOME"
+}
+
+open_window() {
+  local url=$1 browser profile
+  [ "${GEAM_NO_WINDOW:-}" = 1 ] && return
+  browser=$(find_browser) || {
+    if [ -n "${GEAM_BROWSER:-}" ]; then echo "geam: GEAM_BROWSER=$GEAM_BROWSER is not a command; open $url yourself" >&2
+    else echo "geam: no browser found (${BROWSERS[*]}); set GEAM_BROWSER=<command>, or open $url yourself" >&2; fi
+    return 1
+  }
+  # its own profile, so it never touches the everyday one: a folder per browser (one browser's profile can
+  # confuse another); Chrome's keeps its old name, so its theme and drafts stay
+  profile=$(basename "$browser")
+  case $profile in google-chrome*) profile=chrome ;; esac
+  # before the window: the desktop looks for its icon when it appears
+  install_icon >/dev/null 2>&1 || true
+  # --app for a window without tabs
+  setsid "$browser" --app="$url" --user-data-dir="$STATE_ROOT/$profile" --class=geam \
+    --no-first-run --no-default-browser-check >/dev/null 2>&1 < /dev/null &
+}
+
+# Builds use Docker's own network; GEAM_BUILD_NETWORK (e.g. host) picks another, for a machine that needs it.
+docker_build() { docker build ${GEAM_BUILD_NETWORK:+--network "$GEAM_BUILD_NETWORK"} "$@"; }
+
+cmd_build() {
+  [ -n "$CHECKOUT" ] || die "geam build needs a source checkout; this geam is installed: geam pull fetches its image"
+  docker_build --target app -t "$IMAGE" "$GEAM_HOME"
+  docker_build -f "$GEAM_HOME/docker/terminal-browser.Dockerfile" -t "$TB_IMAGE" "$GEAM_HOME"
+}
+
+cmd_pull() {
+  [ -z "$CHECKOUT" ] || die "this geam runs from a source checkout ($GEAM_HOME): geam build makes its image"
+  docker pull "$IMAGE"
+  # now, so the desktop knows the icon well before the first window
+  install_icon >/dev/null 2>&1 || true
+}
+
+# The image, when it is not here yet: built from a checkout, else pulled.
+need_image() {
+  docker image inspect "$IMAGE" >/dev/null 2>&1 && return
+  if [ -n "$CHECKOUT" ]; then docker_build --target app -t "$IMAGE" "$GEAM_HOME"
+  else docker pull "$IMAGE"; fi
+}
+
+# terminal-browser ships for x86-64 only, so its image is amd64 only
+need_tb_image() {
+  docker image inspect "$TB_IMAGE" >/dev/null 2>&1 && return
+  if [ -n "$CHECKOUT" ]; then docker_build -f "$GEAM_HOME/docker/terminal-browser.Dockerfile" -t "$TB_IMAGE" "$GEAM_HOME"
+  else docker pull "$TB_IMAGE" || die "no terminal-browser image for this machine ($TB_IMAGE; it is x86-64 only)"; fi
+}
+
+cmd_version() {
+  if [ -n "$CHECKOUT" ]; then echo "geam $GEAM_VERSION (source checkout $GEAM_HOME; image $IMAGE)"
+  else echo "geam $GEAM_VERSION (installed; image $IMAGE)"; fi
+}
+
+# Everything install.sh put here, the window's icon, and the images. The saved reviews (threads, the window's browser profile)
+# go only when the answer on stdin says yes.
+cmd_uninstall() {
+  local bindir=${GEAM_BIN_DIR:-$HOME/.local/bin} names imgs ans
+  # a running review holds its image
+  names=$(docker ps --filter "name=^geam-" --format '{{.Names}}' || true)
+  if [ -n "$names" ]; then
+    # shellcheck disable=SC2086
+    docker stop $names >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    docker rm -f $names >/dev/null 2>&1 || true
+    echo "geam: stopped the running reviews (their threads are kept)"
+  fi
+  imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' | while read -r i; do
+    case $i in geam:*|geam-tb:*|"$REGISTRY"/geam:*|"$REGISTRY"/geam-tb:*) echo "$i" ;; esac
+  done)
+  if [ -n "$imgs" ]; then
+    # shellcheck disable=SC2086
+    docker rmi $imgs >/dev/null || echo "geam: some images were not removed (docker rmi said why above)" >&2
+    echo "geam: removed the images: ${imgs//$'\n'/ }"
+  fi
+  # the command: the installed file, or a link to a checkout (the checkout itself stays)
+  if [ -L "$bindir/geam" ] || [ -f "$bindir/geam" ]; then rm -f "$bindir/geam"; echo "geam: removed $bindir/geam"; fi
+  remove_icon
+  if [ -d "$STATE_ROOT" ]; then
+    printf 'geam: delete %s too (every review'"'"'s threads, the window'"'"'s browser profile)? [y/N] ' "$STATE_ROOT"
+    read -r ans || { ans=""; echo; }
+    case $ans in
+      [yY]*) rm -rf "$STATE_ROOT"; echo "geam: deleted $STATE_ROOT" ;;
+      *) echo "geam: kept $STATE_ROOT" ;;
+    esac
+  fi
+  echo "geam: in Claude Code, remove the plugin with  /plugin uninstall geam@geam  and  /plugin marketplace remove geam"
+}
+
+# Show the review in a new herdr pane to the right of the session's pane, drawn by terminal-browser.
+open_in_herdr() {
+  local url=$1 name=$2 herdr out pane
+  [ -n "${HERDR_PANE_ID:-}" ] && [ -S "${HERDR_SOCKET_PATH:-}" ] || die "--in-herdr needs to run inside a herdr pane"
+  need_tb_image
+  herdr=${HERDR_BIN_PATH:-herdr}
+  out=$("$herdr" pane split "$HERDR_PANE_ID" --direction right --ratio 0.6 --no-focus)
+  pane=$(printf '%s' "$out" | sed -n 's/.*"pane":{[^}]*"pane_id":"\([^"]*\)".*/\1/p')
+  [ -n "$pane" ] || die "herdr did not split the pane: $out"
+  "$herdr" pane send-text "$pane" "exec docker run -it --rm --init --name $name-tb --network host --shm-size=1g --user $(id -u):$(id -g) -e TERM -e COLORTERM -e TERM_PROGRAM -e KITTY_WINDOW_ID -e HERDR_ENV -e HERDR_PANE_ID -e HERDR_TAB_ID -e HERDR_SOCKET_PATH --mount \"type=bind,src=\$HERDR_SOCKET_PATH,dst=\$HERDR_SOCKET_PATH\" $TB_IMAGE open '$url'" >/dev/null
+  "$herdr" pane send-keys "$pane" Enter >/dev/null
+  echo "geam: shown in herdr pane $pane"
+}
+
+# A port of its own for each repo, kept in its state folder: chosen once from 47100-47899 by the repo's
+# key, moving on past ports something else holds.
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+port_for() {
+  local dir=$1 p
+  if [ -s "$dir/port" ]; then
+    p=$(cat "$dir/port")
+    port_busy "$p" || { echo "$p"; return; }
+  else
+    p=$(( 47100 + 0x$(basename "$dir" | cut -c1-6) % 800 ))
+  fi
+  while port_busy "$p"; do p=$(( p >= 47899 ? 47100 : p + 1 )); done
+  echo "$p" > "$dir/port"
+  echo "$p"
+}
+
+cmd_start() {
+  local in_herdr=""
+  [ "${1:-}" = "--in-herdr" ] && { in_herdr=1; shift; }
+  local base=${1:-}
+  local repo main common name dir venv token
+  repo=$(repo_root)
+  [ -n "$base" ] || base=$(pr_base "$repo")
+  common=$(cd "$repo" && readlink -f "$(git rev-parse --git-common-dir)")
+  main=$(dirname "$common")
+  name=$(container_for "$repo")
+  dir="$STATE_ROOT/$(key_for "$repo")"
+  mkdir -p "$dir"
+
+  if docker ps -q --filter "name=^${name}$" | grep -q .; then
+    echo "geam: review already running for $repo"
+    echo "geam: $(url_of "$name" "$dir")"
+    if [ -n "$in_herdr" ]; then open_in_herdr "$(url_of "$name" "$dir")" "$name"; else open_window "$(url_of "$name" "$dir")" || true; fi
+    return
+  fi
+  need_image
+
+  # the same token and port every time: the address stays the same, so the browser keeps this review's
+  # theme, font size and unsent drafts (it keeps them per address)
+  if [ -s "$dir/token" ]; then token=$(cat "$dir/token")
+  else
+    token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    printf '%s' "$token" > "$dir/token"
+    chmod 600 "$dir/token"
+  fi
+  printf '%s\n' "$repo" > "$dir/repo"
+  local port
+  port=$(port_for "$dir")
+
+  # --mount, not -v: it refuses a missing source instead of quietly mounting nothing
+  # --init: a real init passes `docker stop` on to the server, which then exits at once (not after 10 s)
+  local args=(run -d --rm --init --name "$name" --user "$(id -u):$(id -g)"
+    -p "127.0.0.1:$port:7777"
+    -e GEAM_REPO="$repo" -e GEAM_TOKEN="$token" -e GEAM_STATE=/state -e GEAM_REVIEW="$(basename "$dir")" -e GEAM_BASE="$base"
+    --mount "type=bind,src=$repo,dst=$repo,readonly" --mount "type=bind,src=$dir,dst=/state")
+  # a worktree's .git points into the main repo's .git
+  case "$common" in "$repo"/*) ;; *) args+=(--mount "type=bind,src=$common,dst=$common,readonly") ;; esac
+
+  venv=$(find_venv "$repo" "$main" || true)
+  if [ -n "$venv" ]; then
+    local site
+    site=$(ls -d "$venv"/lib/python*/site-packages 2>/dev/null | head -1 || true)
+    args+=(--mount "type=bind,src=$venv,dst=$venv,readonly" -e GEAM_EXTRA_PATHS="$site")
+  fi
+
+  # the Claude session that started the review. Questions go to its own messaging socket when Claude Code
+  # gave it one; the token makes the container (outside the session's process tree) count as the session's
+  # own child. It goes in docker's environment, not on its command line, where ps would show it.
+  local via=""
+  if [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -S "$CLAUDE_CODE_MESSAGING_SOCKET" ]; then
+    args+=(--mount "type=bind,src=$CLAUDE_CODE_MESSAGING_SOCKET,dst=$CLAUDE_CODE_MESSAGING_SOCKET"
+      -e GEAM_MESSAGING_SOCKET="$CLAUDE_CODE_MESSAGING_SOCKET" -e GEAM_MESSAGING_TOKEN)
+    export GEAM_MESSAGING_TOKEN=${CLAUDE_CODE_MESSAGING_TOKEN:-}
+    via="its messaging socket"
+  fi
+  # else (and when that socket goes away) its herd's socket and its pane
+  if [ -n "${HERDR_SOCKET_PATH:-}" ] && [ -S "$HERDR_SOCKET_PATH" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
+    args+=(--mount "type=bind,src=$HERDR_SOCKET_PATH,dst=$HERDR_SOCKET_PATH" -e GEAM_HERDR_SOCKET="$HERDR_SOCKET_PATH" -e GEAM_PANE="$HERDR_PANE_ID")
+  fi
+
+  docker "${args[@]}" "$IMAGE" >/dev/null
+  for _ in $(seq 1 50); do
+    [ -n "$(port_of "$name")" ] && curl -sf -o /dev/null "http://127.0.0.1:$(port_of "$name")/vs/loader.js" && break
+    sleep 0.2
+  done
+  local url
+  url=$(url_of "$name" "$dir")
+  echo "geam: reviewing $repo against ${base:-the closest main line}${venv:+ (packages from $venv)}"
+  [ -z "$via" ] && [ -n "${HERDR_PANE_ID:-}" ] && [ -S "${HERDR_SOCKET_PATH:-}" ] && via="herdr pane $HERDR_PANE_ID"
+  if [ -n "$via" ]; then echo "geam: questions from the page arrive in this session (over $via)"
+  else echo "geam: no Claude session to send questions to: run geam start from Claude Code (or a herdr pane)"; fi
+  echo "geam: answer one with:  geam reply <id> <<'EOF' ... EOF"
+  echo "geam: $url"
+  # the review runs either way: when no window opens, the address above is the way in
+  if [ -n "$in_herdr" ]; then open_in_herdr "$url" "$name"; else open_window "$url" || true; fi
+}
+
+running_name() {
+  local repo name
+  repo=$(repo_root)
+  name=$(container_for "$repo")
+  docker ps -q --filter "name=^${name}$" | grep -q . || die "no review running for $repo (geam start)"
+  echo "$name"
+}
+
+# Where `geam reply` goes: the review running for this folder's repo, else the review the last question
+# came from (noted by the UserPromptSubmit hook), so it works from any folder.
+reply_name() {
+  local repo="" name last
+  if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
+    name=$(container_for "$repo")
+    docker ps -q --filter "name=^${name}$" | grep -q . && { echo "$name"; return; }
+  fi
+  last=$(cat "$STATE_ROOT/last-review" 2>/dev/null || true)
+  if [[ $last =~ ^[0-9a-z-]+$ ]] && docker ps -q --filter "name=^geam-${last}$" | grep -q .; then
+    echo "geam-$last"
+    return
+  fi
+  die "no review running for ${repo:-this folder} (geam start), nor one a question came from"
+}
+
+cmd_reply() {
+  [ $# -ge 1 ] || die "usage: geam reply <id> [text]"
+  local name
+  name=$(reply_name)
+  if [ $# -ge 2 ]; then docker exec "$name" bun run /app/src/cli.ts reply "$@"
+  else docker exec -i "$name" bun run /app/src/cli.ts reply "$1"; fi
+}
+
+# ---- Claude Code hooks: a question asked in the page gets its answer there (see src/server/hook.ts).
+# They run for every prompt, tool call and turn of every session: no docker unless a geam question is involved.
+# Stdout of the prompt hook goes into Claude's context, so it prints nothing. A session's file in
+# $STATE_ROOT/sessions holds one line per review it owes answers to: `<review> <ids…>`.
+
+session_of() { [[ $1 =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_.-]+)\" ]] && echo "${BASH_REMATCH[1]}"; }
+
+hook_prompt() {
+  local input sid m review ids asked f old
+  input=$(cat)
+  case $input in *'geam: review '*) ;; *) return 0 ;; esac
+  sid=$(session_of "$input") || return 0
+  # the trailer, on a line of its own: in the JSON, after a \n or the opening quote, before a \n or the end
+  m=$(printf '%s' "$input" | grep -oE '(\\n|")geam: review [0-9a-z-]+, threads T[0-9]+(, T[0-9]+)*(\\[rn]|")' | tail -1 || true)
+  [[ $m =~ geam:\ review\ ([0-9a-z-]+),\ threads\ (T[0-9]+(,\ T[0-9]+)*) ]] || return 0
+  review=${BASH_REMATCH[1]}
+  ids=${BASH_REMATCH[2]//, / }
+  asked=$ids
+  mkdir -p "$STATE_ROOT/sessions"
+  f=$STATE_ROOT/sessions/$sid
+  old=$(awk -v r="$review" '$1 == r { $1 = ""; print }' "$f" 2>/dev/null || true)
+  ids=$(printf '%s\n' $old $ids | awk 'NF && !seen[$0]++' | tr '\n' ' ')
+  { awk -v r="$review" '$1 != r' "$f" 2>/dev/null || true; echo "$review ${ids% }"; } > "$f.tmp"
+  mv "$f.tmp" "$f"
+  printf '%s\n' "$review" > "$STATE_ROOT/last-review"
+  post_status "$review" "{\"working\":[\"${asked// /\",\"}\"]}"
+}
+
+hook_stop() {
+  local input sid f line review ids out joined="" r
+  local keep=() reasons=() given
+  input=$(cat)
+  sid=$(session_of "$input") || return 0
+  f=$STATE_ROOT/sessions/$sid
+  [ -f "$f" ] || return 0
+  # after a block, the review also gets the stop that was blocked: its message is the answer to copy
+  given=$input
+  [ -s "$f.said" ] && given=$(printf '{"before":%s,"now":%s}' "$(cat "$f.said")" "$input")
+  local lines=()
+  mapfile -t lines < "$f"
+  for line in "${lines[@]}"; do
+    read -r review ids <<< "$line"
+    [[ $review =~ ^[0-9a-z-]+$ ]] || continue
+    # the review was stopped: nobody is waiting in it any more
+    docker ps -q --filter "name=^geam-${review}$" < /dev/null | grep -q . || continue
+    # the review says what is still unanswered: nothing (done), a block decision, or it posts the chat answer
+    # shellcheck disable=SC2086
+    out=$(printf '%s' "$given" | docker exec -i "geam-$review" bun run /app/src/cli.ts hook-stop $ids) || continue
+    case $out in
+      '{"decision":"block","reason":"'*'"}') keep+=("$line"); reasons+=("$out") ;;
+    esac
+  done
+  if [ ${#keep[@]} -eq 0 ]; then rm -f "$f" "$f.tool"; else printf '%s\n' "${keep[@]}" > "$f.tmp" && mv "$f.tmp" "$f"; fi
+  [ ${#reasons[@]} -gt 0 ] || { rm -f "$f.said"; return 0; }
+  printf '%s' "$input" > "$f.said"
+  # one decision for every review that blocks: their reasons (JSON-escaped already) joined
+  for r in "${reasons[@]}"; do
+    r=${r#'{"decision":"block","reason":"'}
+    r=${r%'"}'}
+    joined+=${joined:+'\n\n'}$r
+  done
+  printf '{"decision":"block","reason":"%s"}\n' "$joined"
+}
+
+# ---- Claude's status in the page (src/server/status.ts): "working on T3", "editing app.ts", "done".
+# Sent straight to the review's server over bash's own /dev/tcp (no curl, no fork), with the port and token
+# geam start keeps in the review's state folder; it waits a second at most for the answer.
+post_status() {
+  local review=$1 body=$2 dir=$STATE_ROOT/$1 port="" token="" fd len LC_ALL=C # C: ${#body} counts bytes
+  [[ $review =~ ^[0-9a-z-]+$ ]] || return 0
+  { read -r port < "$dir/port"; } 2>/dev/null || true
+  { read -r token < "$dir/token"; } 2>/dev/null || [ -n "$token" ] || return 0
+  [[ $port =~ ^[0-9]+$ && $token =~ ^[0-9A-Za-z]+$ ]] || return 0
+  len=${#body}
+  { exec {fd}<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || return 0
+  printf 'POST /internal/status HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nx-geam-token: %s\r\ncontent-type: application/json\r\ncontent-length: %s\r\nconnection: close\r\n\r\n%s' \
+    "$port" "$token" "$len" "$body" 1>&"$fd" 2>/dev/null || true
+  read -r -t 1 -u "$fd" _ 2>/dev/null || true
+  exec {fd}>&-
+}
+
+# The string value of "key" in a JSON text, still JSON-escaped, into REPLY (no fork); its first one only.
+json_str() {
+  local re='"'"$1"'"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)'
+  REPLY=""
+  [[ $2 =~ $re ]] && REPLY=${BASH_REMATCH[1]}
+}
+
+# A file's name from a JSON-escaped path, only characters that are safe to show and to put in JSON.
+name_of() {
+  local n=${1##*/}
+  n=${n//[\\\"[:cntrl:]]/}
+  REPLY=${n:0:60}
+}
+
+# What a shell command is doing, from its first word: "running git", "running tests" (a test runner, or a test
+# suite run some other way: docker compose run unit|e2e, …). Leading cd …&&, VAR=value, sudo and the like are
+# skipped. Only the name of a program comes out, never its arguments.
+bash_phrase() {
+  local c=$1 w words first=""
+  c=${c//\\[nt]/ }
+  while [[ $c =~ ^[[:space:]]*cd[[:space:]][^\;\&]*(\&\&|\;)(.*)$ ]]; do c=${BASH_REMATCH[2]}; done
+  read -r -a words <<< "${c//[\;\&\|]/ }"
+  for w in "${words[@]}"; do
+    [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue
+    case $w in sudo|env|time|nohup|exec|command|timeout|nice|-*|[0-9]*) continue ;; esac
+    first=${w//[\\\"\']/}
+    first=${first##*/}
+    break
+  done
+  first=${first//[^A-Za-z0-9._+-]/}
+  case $first in
+    git|gh|grep|rg|echo|printf|cat|sed|awk|ls|find|head|tail|less|wc|diff|mkdir|rm|cp|mv) ;;
+    *) [[ " ${c//[^A-Za-z0-9_-]/ } " =~ \ (test|tests|pytest|jest|vitest|unit|e2e)\  ]] && { REPLY="running tests"; return; } ;;
+  esac
+  REPLY="running ${first:-a command}"
+}
+
+# PostToolUse: a short phrase of what Claude is doing, from the tool and its input, for each review the session
+# owes an answer. Outside a review (no session file) it stops at once. At most one update a second.
+hook_tool() {
+  local input sid f tool rest phrase="" now last=0 review
+  # the start of the JSON is enough (the session, the tool, its input's path or command); the rest, which can
+  # be a whole file, is read and dropped
+  input=$(head -c 16384)
+  cat > /dev/null
+  sid=$(session_of "$input") || return 0
+  f=$STATE_ROOT/sessions/$sid
+  [ -f "$f" ] || return 0
+  [[ $input =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"([A-Za-z]+)\" ]] || return 0
+  tool=${BASH_REMATCH[1]}
+  [[ $input =~ \"tool_input\"[[:space:]]*:(.*) ]] || return 0
+  rest=${BASH_REMATCH[1]}
+  case $tool in
+    Edit|MultiEdit|Write) json_str file_path "$rest"; name_of "$REPLY"; [ -n "$REPLY" ] && phrase="editing $REPLY" ;;
+    NotebookEdit) json_str notebook_path "$rest"; name_of "$REPLY"; [ -n "$REPLY" ] && phrase="editing $REPLY" ;;
+    Read) json_str file_path "$rest"; name_of "$REPLY"; [ -n "$REPLY" ] && phrase="reading $REPLY" ;;
+    Grep|Glob) json_str path "$rest"; name_of "$REPLY"; phrase="searching ${REPLY:-the code}" ;;
+    Bash) json_str command "$rest"; bash_phrase "$REPLY"; phrase=$REPLY ;;
+  esac
+  [ -n "$phrase" ] || return 0
+  # the throttle, per session, in microseconds
+  now=${EPOCHREALTIME:-}
+  now=${now//[!0-9]/}
+  [ -n "$now" ] || now=$(date +%s)000000
+  { read -r last < "$f.tool"; } 2>/dev/null || true
+  [[ $last =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= 1000000 )) || return 0
+  printf '%s\n' "$now" > "$f.tool"
+  while read -r review _; do post_status "$review" "{\"text\":\"$phrase\"}"; done < "$f"
+}
+
+cmd_hook() {
+  case "${1:-}" in
+    prompt) hook_prompt > /dev/null ;;
+    tool) hook_tool > /dev/null ;;
+    stop) hook_stop ;;
+    *) die "usage: geam hook prompt|tool|stop   (hook JSON on stdin)" ;;
+  esac
+}
+
+case "${1:-}" in
+  start) shift; cmd_start "$@" ;;
+  reply) shift; cmd_reply "$@" ;;
+  # a hook never fails Claude's turn: whatever goes wrong, exit 0 (exit 2 would block it)
+  hook) shift; cmd_hook "$@" || true; exit 0 ;;
+  url) name=$(running_name); url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")" ;;
+  open) name=$(running_name); open_window "$(url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")")" ;;
+  stop) name=$(running_name); docker stop "$name-tb" >/dev/null 2>&1 || true; docker stop "$name" >/dev/null && echo "geam: stopped (threads kept)" ;;
+  status) docker ps --filter "name=^geam-" --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' ;;
+  build) cmd_build ;;
+  pull) cmd_pull ;;
+  version|--version) cmd_version ;;
+  uninstall) cmd_uninstall ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac

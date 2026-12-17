@@ -1,0 +1,5 @@
+{
+  "name": "geam",
+  "description": "Code review in one window: a GitHub-style diff whose threads reach this Claude session, and hooks that make sure every question asked there gets its answer there.",
+  "author": { "name": "korvyashka" }
+}

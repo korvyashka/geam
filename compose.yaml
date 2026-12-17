@@ -1,0 +1,107 @@
+# Tests run here, never on the host:  docker compose run --rm unit   /   docker compose run --rm e2e
+# The GitHub workflows are checked with:  docker compose run --rm actionlint
+# Builds and the browser-test containers use Docker's own network; GEAM_BUILD_NETWORK (e.g. host) picks
+# another, for a machine that needs it. The browser runs in the server's network, so 127.0.0.1 reaches it.
+x-build: &build
+  context: .
+  target: dev
+  network: ${GEAM_BUILD_NETWORK:-default}
+
+services:
+  unit:
+    build: *build
+    # the type check first: it catches what the bundler lets through (a name used before it exists, …)
+    command: ["sh", "-c", "bun x tsc --noEmit -p . && bun test test/unit"]
+
+  app-e2e:
+    build: *build
+    command: ["bun", "run", "test/e2e/serve.ts"]
+    # E2E_PORT: one per checkout, so two worktrees can run the browser tests at once on the host network
+    environment: { E2E_PORT: "${E2E_PORT:-7777}" }
+    volumes: ["e2e-work:/work"]
+    network_mode: ${GEAM_BUILD_NETWORK:-bridge}
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:' + (process.env.E2E_PORT ?? 7777) + '/vs/loader.js'); process.exit(r.ok ? 0 : 1)"]
+      interval: 2s
+      retries: 30
+
+  e2e:
+    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    working_dir: /e2e
+    environment: { BASE_URL: "http://127.0.0.1:${E2E_PORT:-7777}" }
+    network_mode: service:app-e2e
+    volumes:
+      - ./test/e2e:/e2e
+      - e2e-node:/e2e/node_modules
+      - e2e-work:/work
+      - ./test-results:/results
+    depends_on: { app-e2e: { condition: service_healthy } }
+    command: ["sh", "-c", "npm install --no-audit --no-fund --loglevel=error && npx playwright test; s=$$?; chown -R 1000:1000 /results; exit $$s"]
+
+  # lints .github/workflows (with shellcheck on their run: scripts), read-only
+  actionlint:
+    image: rhysd/actionlint:1.7.12
+    working_dir: /repo
+    volumes: ["./:/repo:ro"]
+    command: ["-color"]
+
+  # The README's gifs (docs/media): geam on a demo repo, recorded in a browser. Run docs/media/recorder/record.sh.
+  app-media:
+    build: *build
+    command: ["bun", "run", "docs/media/recorder/serve.ts"]
+    environment: { E2E_PORT: "${E2E_PORT:-7777}" }
+    volumes: ["media-work:/work"]
+    network_mode: ${GEAM_BUILD_NETWORK:-bridge}
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:' + (process.env.E2E_PORT ?? 7777) + '/vs/loader.js'); process.exit(r.ok ? 0 : 1)"]
+      interval: 2s
+      retries: 30
+
+  media:
+    build: { context: docs/media/recorder, network: "${GEAM_BUILD_NETWORK:-default}" }
+    working_dir: /rec
+    # SHOT: record that gif alone
+    environment: { BASE_URL: "http://127.0.0.1:${E2E_PORT:-7777}", SHOT: "${SHOT:-}" }
+    network_mode: service:app-media
+    volumes:
+      - ./docs/media/recorder:/rec
+      - media-node:/rec/node_modules
+      - media-work:/work
+      - ./docs/media:/out
+    depends_on: { app-media: { condition: service_healthy } }
+    command: ["sh", "-c", "npm install --no-audit --no-fund --loglevel=error && npx playwright test $${SHOT:+-g $$SHOT}; s=$$?; chown 1000:1000 /out/*.gif 2>/dev/null; exit $$s"]
+
+  # The mascot (docs/media/mascot/make.py): `build` makes the page's sprites and the icons from the picked
+  # PixelLab frames; `candidates` / `animate` ask PixelLab for new ones (PIXELLAB_API_TOKEN, spends generations).
+  mascot:
+    image: python:3.13-slim
+    working_dir: /repo/docs/media/mascot
+    environment: [PIXELLAB_API_TOKEN]
+    network_mode: ${GEAM_BUILD_NETWORK:-bridge}
+    volumes: ["./:/repo"]
+    entrypoint:
+      - sh
+      - -c
+      - 'pip install -q --root-user-action=ignore --disable-pip-version-check pillow==11.3.0 && python make.py "$$@"; s=$$?; chown -R 1000:1000 /repo/docs/media/mascot /repo/src/web/mascot 2>/dev/null; exit $$s'
+      - make.py
+    command: ["build"]
+
+  # The app icon (docs/media/icon/make.sh): `build` renders src/web/icon from the picked SVG; `sheet` draws
+  # every candidate side by side into docs/media/icon/candidates.png.
+  icon:
+    image: alpine:3.22
+    working_dir: /repo/docs/media/icon
+    network_mode: ${GEAM_BUILD_NETWORK:-bridge}
+    volumes: ["./:/repo"]
+    entrypoint:
+      - sh
+      - -c
+      - 'apk add -q --no-cache rsvg-convert imagemagick font-dejavu >/dev/null && sh make.sh "$$@"; s=$$?; chown -R 1000:1000 /repo/docs/media/icon /repo/src/web/icon 2>/dev/null; exit $$s'
+      - make.sh
+    command: ["build"]
+
+volumes:
+  e2e-work:
+  e2e-node:
+  media-work:
+  media-node:

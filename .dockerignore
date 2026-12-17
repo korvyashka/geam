@@ -1,0 +1,9 @@
+node_modules
+dist
+.git
+.state
+test-results
+playwright-report
+test/e2e/node_modules
+docs/media/*.gif
+docs/media/*.mp4

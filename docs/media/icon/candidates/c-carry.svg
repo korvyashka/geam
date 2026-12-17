@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- C, carry: the mascot itself in flat shapes, the pane held in front, its head over it, feet below -->
+  <defs>
+    <clipPath id="head"><circle cx="40" cy="16" r="12"/></clipPath>
+    <clipPath id="pane"><rect x="4" y="22" width="52" height="27" rx="3"/></clipPath>
+  </defs>
+  <g fill="none" stroke="#e07b2c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M24 48 L22 58 M17 58 L27 58"/>
+    <path d="M40 48 L42 58 M37 58 L47 58"/>
+  </g>
+  <circle cx="40" cy="16" r="12" fill="#c48a52"/>
+  <ellipse cx="44" cy="24" rx="11" ry="8" fill="#f4dfbd" clip-path="url(#head)"/>
+  <circle cx="40" cy="16" r="12" fill="none" stroke="#2a1c12" stroke-width="2.5"/>
+  <circle cx="44.5" cy="13.5" r="2.8" fill="#2a1c12"/>
+  <circle cx="45.4" cy="12.6" r=".9" fill="#fff"/>
+  <path d="M51 13 L58.5 16.5 L51 20 Z" fill="#e8a33d" stroke="#2a1c12" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="4" y="22" width="52" height="27" rx="3" fill="#b4f0ec"/>
+  <g clip-path="url(#pane)" fill="#fff">
+    <path d="M18 22 L26 22 L15 49 L7 49 Z"/>
+    <path d="M29 22 L32.5 22 L21.5 49 L18 49 Z"/>
+  </g>
+  <rect x="4" y="22" width="52" height="27" rx="3" fill="none" stroke="#2a1c12" stroke-width="3"/>
+  <ellipse cx="5" cy="36" rx="4" ry="5" fill="#9a6537" stroke="#2a1c12" stroke-width="2"/>
+  <ellipse cx="56" cy="36" rx="4" ry="5" fill="#9a6537" stroke="#2a1c12" stroke-width="2"/>
+</svg>

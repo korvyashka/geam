@@ -1,0 +1,43 @@
+# The tests, on demand only: Actions → test → Run workflow. No push, pull-request or scheduled runs (Actions
+# minutes are scarce); every release runs this first (release.yml calls it).
+# The same commands as on a laptop: everything in Docker, nothing installed on the runner.
+name: test
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      E2E_PORT: "7855"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Lint the workflows (actionlint)
+        run: docker compose run --rm actionlint
+
+      - name: Type check and unit tests
+        run: docker compose run --rm unit
+
+      - name: Browser tests
+        run: docker compose run --rm e2e
+
+      - name: Remove the test containers and volumes
+        if: always()
+        run: docker compose down -v
+
+      - name: Keep the browser tests' traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: test-results/
+          if-no-files-found: ignore

@@ -1,0 +1,260 @@
+/* geam: every colour comes from the theme (set on <html> by app.ts); sizes follow the A−/A+ size (--ui). */
+:root {
+  --ui: 14px;
+  --bg: #1b1d2a; --panel: #161824; --surface: #222536; --raised: #2a2e42; --border: #33384f; --soft: #2a2e42;
+  --text: #d5d9ec; --muted: #8b91ad; --accent: #8aa4ff; --accent-soft: #8aa4ff22; --add: #8fd3a0; --del: #f29aa3;
+  --mod: #e8c88a; --add-line: #8fd3a01c; --del-line: #f29aa31c; --claude: #c9a8ff; --primary: #5a6fd6; --since: #5fd4e8;
+  --primary-text: #fff; --hover: #22253a; --sel: #8aa4ff33; --shadow: #0008;
+  --sans: "Inter", -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--sans);
+  color-scheme: dark;
+}
+html[data-theme="paper"], html[data-theme="light"] { color-scheme: light; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-size: var(--ui); }
+body { -webkit-font-smoothing: antialiased; }
+body, #side, #top, #filebar, .geam-thread .box, button, input, select { transition: background-color .15s, border-color .15s, color .15s; }
+button, input, select, textarea { font-family: inherit; }
+
+/* scrollbars: thin, quiet */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 35%, transparent) transparent; }
+
+/* ---------- top bar ---------- */
+#top { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border); }
+#top .brand { font-weight: 650; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; }
+/* the mascot, the one pixel-art thing on the page: a sparrow with a pane of glass, standing; walking while Claude
+   is answering (body.claude-answering). The walk takes the still's box, so nothing around it moves. */
+#mascot { position: relative; width: 32px; height: 32px; flex: none; }
+#mascot img, #mascot .walk { position: absolute; inset: 0; width: 32px; height: 32px; image-rendering: pixelated; }
+#mascot .walk {
+  display: none;
+  background: image-set(url("/mascot/walk-32.png") 1x, url("/mascot/walk-64.png") 2x) 0 0 / 256px 32px no-repeat;
+  animation: geam-walk 1s steps(8) infinite;
+}
+body.claude-answering #mascot img { visibility: hidden; }
+body.claude-answering #mascot .walk { display: block; }
+@keyframes geam-walk { to { background-position: -256px 0; } }
+@media (prefers-reduced-motion: reduce) { #mascot .walk { animation: none; } }
+/* Claude's status (src/server/status.ts): "working on T3, T5 queued", "editing app.ts", "done". It takes its room
+   from the spacer after it, so nothing else in the bar moves as it changes; once Claude is done it fades out. */
+#status {
+  flex: 0 1 auto; min-width: 0; max-width: 46ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--muted); font-size: 12px;
+}
+#status.done { animation: geam-status-fade 1s ease 4s forwards; }
+@keyframes geam-status-fade { to { opacity: 0; } }
+#top .spacer { flex: 1; }
+#branch { color: var(--muted); font-family: var(--mono); font-size: 12px; background: var(--surface); border: 1px solid var(--soft); border-radius: 999px; padding: 2px 10px; }
+.font button, #theme, #help-btn {
+  background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; cursor: pointer;
+  height: 28px; padding: 0 10px; font-size: 12px;
+}
+.font button:hover, #theme:hover, #help-btn:hover { border-color: var(--accent); }
+.font { display: inline-flex; gap: 4px; }
+#help-btn { width: 28px; padding: 0; font-weight: 700; }
+.toggle { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.toggle input { accent-color: var(--accent); }
+.pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.pill.ok { color: var(--add); border-color: color-mix(in srgb, var(--add) 45%, transparent); }
+.pill.ok::before { background: var(--add); box-shadow: 0 0 6px var(--add); }
+.pill.bad { color: var(--del); border-color: color-mix(in srgb, var(--del) 45%, transparent); }
+.pill.bad::before { background: var(--del); }
+#finish { background: var(--primary); color: var(--primary-text); border: 1px solid transparent; border-radius: 8px; height: 28px; padding: 0 14px; cursor: pointer; font-size: 12px; font-weight: 600; box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 35%, transparent); }
+#finish:hover { filter: brightness(1.1); }
+
+/* ---------- side: files and search ---------- */
+#main { display: flex; height: calc(100% - 48px); }
+#side { width: 320px; min-width: 200px; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--panel); resize: horizontal; overflow: hidden; }
+#sidehead { display: flex; align-items: center; gap: 8px; padding: 10px; border-bottom: 1px solid var(--soft); }
+#sidehead input, #search input, #palette input {
+  flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font: inherit; outline: none;
+}
+#sidehead input:focus, #search input:focus, #palette input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+#viewcount { color: var(--muted); font-size: 0.85em; white-space: nowrap; }
+#files { flex: 1; overflow: auto; padding: 6px 0 12px; }
+#files .dir { padding: 8px 12px 3px; color: var(--muted); font-size: 0.8em; cursor: pointer; user-select: none; letter-spacing: .2px; }
+#files .dir:hover { color: var(--text); }
+#files .dir .caret { display: inline-block; width: 14px; opacity: .7; }
+#files .file { display: flex; align-items: center; gap: 8px; margin: 1px 6px; padding: 4px 8px; border-radius: 7px; cursor: pointer; font-size: 0.95em; white-space: nowrap; }
+#files .file:hover { background: var(--hover); }
+#files .file.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+#files .file .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+#files .file.viewed .name { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 40%, transparent); }
+/* changed since you ticked Viewed: the badge here, a bar beside each such line in the code */
+#files .since { color: var(--since); font-size: 10px; line-height: 14px; border: 1px solid color-mix(in srgb, var(--since) 50%, transparent); border-radius: 999px; padding: 0 5px; white-space: nowrap; }
+.monaco-editor .line-numbers.geam-since-line { box-shadow: inset 3px 0 0 var(--since); }
+.st { width: 16px; height: 16px; line-height: 16px; text-align: center; font-size: 10px; font-weight: 700; border-radius: 4px; flex: none; }
+.st.A { color: var(--add); background: color-mix(in srgb, var(--add) 14%, transparent); }
+.st.M { color: var(--mod); background: color-mix(in srgb, var(--mod) 14%, transparent); }
+.st.D { color: var(--del); background: color-mix(in srgb, var(--del) 14%, transparent); }
+.st.R { color: var(--accent); background: var(--accent-soft); }
+.num { font-size: 11px; font-family: var(--mono); }
+.num .a { color: var(--add); } .num .d { color: var(--del); }
+.badge { font-size: 11px; background: var(--accent); color: var(--bg); font-weight: 700; border-radius: 999px; padding: 0 6px; }
+
+#search { flex: 1; flex-direction: column; min-height: 0; }
+#search .bar { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--soft); }
+#search .bar button { background: var(--surface); border: 1px solid var(--border); color: var(--muted); border-radius: 8px; cursor: pointer; width: 30px; }
+#search .results { flex: 1; overflow: auto; padding: 4px 0; }
+#search .group { padding: 8px 12px 2px; color: var(--muted); font-size: 0.82em; font-weight: 600; }
+#search .hit { display: flex; gap: 8px; margin: 0 6px; padding: 2px 8px 2px 14px; border-radius: 6px; cursor: pointer; font-family: var(--mono); font-size: 0.82em; white-space: nowrap; }
+#search .hit:hover { background: var(--hover); }
+#search .hit .ln { color: var(--muted); min-width: 32px; text-align: right; }
+#search .hit .tx { overflow: hidden; text-overflow: ellipsis; }
+#search mark { background: color-mix(in srgb, var(--mod) 35%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+#search .note { padding: 8px 12px; color: var(--muted); }
+#search .note.rest { border-top: 1px solid var(--soft); margin-top: 6px; font-size: 0.85em; }
+
+/* ---------- file bar and editor ---------- */
+#view { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+#filebar { height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 13px; background: var(--surface); }
+#filebar .spacer { flex: 1; }
+#filebar button { background: var(--raised); border: 1px solid var(--border); color: var(--text); border-radius: 7px; cursor: pointer; height: 26px; padding: 0 9px; }
+#filebar button:disabled { opacity: .35; cursor: default; }
+#viewed-box { font-family: var(--sans); font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+#viewed-box input { accent-color: var(--accent); margin: 0; }
+#viewed-box:has(input:checked) { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+#editor { flex: 1; min-height: 0; }
+
+/* ---------- Ctrl+P ---------- */
+#palette { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); width: min(720px, 90%); z-index: 50; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 48px var(--shadow); padding: 10px; }
+#palette input { width: 100%; }
+#palette .list { max-height: 50vh; overflow: auto; margin-top: 8px; }
+#palette .item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; cursor: pointer; font-family: var(--mono); font-size: 0.88em; }
+#palette .item.sel { background: var(--sel); }
+
+/* ---------- threads under the line ---------- */
+.geam-thread { position: absolute; z-index: 10; padding: 8px 14px 12px 0; }
+.geam-thread .box { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: var(--ui); box-shadow: 0 6px 24px var(--shadow); }
+.geam-thread .head { display: flex; gap: 8px; align-items: center; padding: 7px 14px; border-bottom: 1px solid var(--soft); color: var(--muted); font-size: 12px; background: color-mix(in srgb, var(--panel) 50%, transparent); }
+.geam-thread .head .id { font-weight: 700; color: var(--text); font-family: var(--mono); }
+.geam-thread .head .spacer { flex: 1; }
+.geam-thread .head > span:not(.preview) { white-space: nowrap; }
+.geam-thread .head { flex-wrap: wrap; row-gap: 4px; }
+.geam-thread.resolved .box { opacity: .55; }
+.geam-thread .msg { padding: 10px 14px; border-bottom: 1px solid var(--soft); }
+.geam-thread .msg.claude { background: color-mix(in srgb, var(--claude) 5%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--claude) 60%, transparent); }
+.geam-thread .msg .who { font-size: 12px; font-weight: 650; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.geam-thread .msg.you .who { color: var(--accent); }
+.geam-thread .msg.claude .who { color: var(--claude); }
+.geam-thread .msg .text { line-height: 1.5; }
+.geam-thread .msg .text p { margin: 4px 0; }
+.geam-thread .msg .text pre { background: var(--bg); border: 1px solid var(--soft); padding: 10px; border-radius: 8px; overflow: auto; }
+.geam-thread .msg .text code { font-family: var(--mono); font-size: .9em; background: var(--raised); padding: 1px 5px; border-radius: 5px; }
+.geam-thread .msg .text pre code { background: none; padding: 0; }
+.geam-thread .waiting { padding: 7px 14px; color: var(--muted); font-style: italic; font-size: 12px; }
+.geam-thread .waiting::before { content: "● "; color: var(--claude); animation: geam-pulse 1.4s ease-in-out infinite; font-style: normal; }
+@keyframes geam-pulse { 50% { opacity: .25; } }
+.geam-thread .error { padding: 7px 14px; color: var(--del); font-size: 12px; }
+.geam-thread .reply { padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.geam-thread textarea { width: 100%; min-height: 58px; resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; line-height: 1.45; }
+.geam-thread textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.geam-thread .actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.geam-thread .actions .spacer { flex: 1; }
+.geam-thread button { font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--raised); color: var(--text); cursor: pointer; white-space: nowrap; }
+.geam-thread button:hover { border-color: var(--accent); }
+.geam-thread button.primary { background: var(--primary); border-color: transparent; color: var(--primary-text); font-weight: 600; }
+.geam-thread button.primary:hover { filter: brightness(1.1); }
+.geam-thread button.quiet { color: var(--muted); background: transparent; }
+.geam-thread button.quiet:hover { color: var(--del); border-color: var(--del); }
+.geam-thread button.link { background: none; border: none; color: var(--muted); font-size: 11px; margin-left: auto; padding: 0; font-weight: 400; }
+.geam-thread button.link:hover { color: var(--accent); text-decoration: underline; }
+.geam-thread .msg .text textarea { min-height: 60px; }
+.geam-thread .msg .text .actions { margin-top: 6px; }
+.geam-thread .edited { color: var(--muted); font-weight: 400; font-size: 11px; }
+.geam-thread .unsent { color: var(--mod); font-weight: 500; font-size: 11px; background: color-mix(in srgb, var(--mod) 14%, transparent); border-radius: 999px; padding: 0 7px; }
+.geam-thread .code-changed { color: var(--since); border: 1px solid color-mix(in srgb, var(--since) 50%, transparent); border-radius: 999px; padding: 0 4px 0 7px; font-size: 11px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.geam-thread .code-changed button.link { margin-left: 0; font-size: 11px; }
+.geam-thread .outdated { color: var(--mod); border: 1px solid color-mix(in srgb, var(--mod) 50%, transparent); border-radius: 999px; padding: 0 7px; font-size: 11px; }
+
+/* thread marks in the code */
+.geam-thread-lines { background: var(--accent-soft); }
+.geam-comment-glyph { cursor: pointer; }
+.geam-comment-glyph::before { content: "+"; display: inline-block; width: 16px; height: 16px; line-height: 16px; text-align: center; background: var(--accent); color: var(--bg); border-radius: 5px; font-weight: 800; margin-left: 2px; }
+.geam-thread-glyph::before { content: ""; display: inline-block; width: 8px; height: 8px; margin: 6px 0 0 6px; border-radius: 50%; background: var(--claude); box-shadow: 0 0 6px var(--claude); }
+
+/* new and deleted files: one column */
+.geam-added-line { background: var(--add-line); }
+.geam-removed-line { background: var(--del-line); }
+.geam-added-line-sign::before { content: "+"; color: var(--add); padding-left: 4px; }
+.geam-removed-line-sign::before { content: "−"; color: var(--del); padding-left: 4px; }
+
+/* ---------- toast, help ---------- */
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--surface); border: 1px solid color-mix(in srgb, var(--add) 50%, transparent); color: var(--text); padding: 9px 18px; border-radius: 10px; z-index: 100; box-shadow: 0 10px 30px var(--shadow); }
+.toast.bad { border-color: var(--del); color: var(--del); }
+#help { position: fixed; inset: 0; z-index: 200; background: color-mix(in srgb, var(--bg) 60%, transparent); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; }
+#help[hidden] { display: none; }
+#help .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 20px 60px var(--shadow); padding: 18px 22px; width: min(760px, 92vw); max-height: 86vh; overflow: auto; }
+#help h2 { margin: 0 0 12px; font-size: 1.1em; font-weight: 650; }
+#help .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; }
+#help h3 { grid-column: 1 / -1; margin: 10px 0 2px; font-size: .8em; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+#help .row { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 3px 0; border-bottom: 1px dashed var(--soft); }
+#help kbd { font-family: var(--mono); font-size: .82em; background: var(--raised); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+#help .foot { margin-top: 12px; color: var(--muted); font-size: .85em; }
+#help .how { color: var(--muted); font-size: .88em; }
+
+/* the Comment button beside a selection */
+#sel-comment { position: absolute; z-index: 40; align-items: center; gap: 6px; background: var(--primary); color: var(--primary-text); border: none; border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px var(--shadow); }
+#sel-comment:hover { filter: brightness(1.1); }
+#sel-comment kbd { font-family: var(--mono); font-size: 11px; background: color-mix(in srgb, var(--primary-text) 20%, transparent); border-radius: 4px; padding: 0 4px; }
+
+/* ‹ N open › — walk the comments */
+#tnav { display: inline-flex; align-items: center; height: 28px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; }
+#tnav button { background: none; border: none; color: var(--text); height: 100%; padding: 0 9px; cursor: pointer; font-size: 12px; }
+#tnav button:hover:not(:disabled) { background: var(--hover); }
+#tnav button:disabled { color: var(--muted); cursor: default; }
+#tnav-mode { border-left: 1px solid var(--border) !important; border-right: 1px solid var(--border) !important; min-width: 58px; color: var(--muted) !important; }
+/* the comment you walked to */
+.geam-thread.current .box { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), 0 6px 20px var(--shadow); }
+
+/* folding: a folded comment is its header line, with the first line of the comment in it */
+.geam-thread .head { cursor: pointer; user-select: none; }
+.geam-thread .head:hover { color: var(--text); }
+.geam-thread .head .chev::before { content: "▾"; display: inline-block; width: 10px; transition: transform .12s; }
+.geam-thread.folded .head .chev::before { transform: rotate(-90deg); }
+.geam-thread .head .preview { display: none; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); opacity: .75; }
+.geam-thread .head .preview .count { color: var(--muted); }
+.geam-thread.folded .head .preview { display: block; }
+.geam-thread.folded .head { border-bottom: none; }
+.geam-thread.folded .msg, .geam-thread.folded .reply, .geam-thread.folded .waiting, .geam-thread.folded .error { display: none; }
+.geam-thread.folded .head .spacer { display: none; }
+
+/* ⚙ settings: a card like the controls' */
+#settings-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; cursor: pointer; height: 28px; width: 28px; padding: 0; font-size: 14px; }
+#settings-btn:hover { border-color: var(--accent); }
+#settings { position: fixed; inset: 0; z-index: 200; background: color-mix(in srgb, var(--bg) 60%, transparent); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; }
+#settings[hidden] { display: none; }
+#settings .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 20px 60px var(--shadow); padding: 18px 22px; width: min(560px, 92vw); }
+#settings h2 { margin: 0 0 12px; font-size: 1.1em; font-weight: 650; }
+#settings .setting { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 6px 0; }
+#settings .setting input { accent-color: var(--accent); margin-top: 3px; }
+#settings .what { font-weight: 550; }
+#settings .how { display: block; color: var(--muted); font-size: .88em; margin-top: 4px; line-height: 1.45; }
+#settings .foot { margin-top: 12px; color: var(--muted); font-size: .85em; }
+.tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; color: var(--claude); border: 1px solid color-mix(in srgb, var(--claude) 45%, transparent); border-radius: 999px; padding: 0 6px; }
+
+/* a thread's fix (experimental): the files Claude changed while answering, folded under the answer */
+.geam-thread .fix { margin-top: 8px; border: 1px solid var(--soft); border-radius: 8px; background: var(--bg); font-size: 12px; }
+.geam-thread .fix summary { cursor: pointer; padding: 5px 10px; color: var(--muted); display: flex; gap: 8px; align-items: center; user-select: none; }
+.geam-thread .fix summary::before { content: "▸"; display: inline-block; width: 10px; }
+.geam-thread .fix[open] summary::before { content: "▾"; }
+.geam-thread .fix summary::-webkit-details-marker { display: none; }
+.geam-thread .fix summary:hover { color: var(--text); }
+.geam-thread .fix summary .tag { margin-left: auto; }
+.geam-thread .fix .shared { padding: 4px 10px; color: var(--mod); border-top: 1px solid var(--soft); }
+.geam-thread .fix .ffile { border-top: 1px solid var(--soft); }
+.geam-thread .fix .fhead { display: flex; gap: 8px; align-items: center; padding: 4px 10px; font-family: var(--mono); }
+.geam-thread .fix .fhead .fpath { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geam-thread .fix .fnote { padding: 2px 10px 6px; color: var(--muted); font-style: italic; }
+.geam-thread .fix .hunk { font-family: var(--mono); font-size: 11.5px; line-height: 1.45; cursor: pointer; margin: 0 6px 6px; border: 1px solid transparent; border-radius: 6px; overflow-x: auto; }
+.geam-thread .fix .hunk:hover { border-color: var(--accent); }
+.geam-thread .fix .hunk .hh { color: var(--muted); padding: 1px 8px; background: var(--accent-soft); font-size: 10.5px; }
+.geam-thread .fix .hunk > div:not(.hh) { white-space: pre; padding: 0 8px; }
+.geam-thread .fix .hunk .add { background: var(--add-line); }
+.geam-thread .fix .hunk .add::before { content: "+"; color: var(--add); margin-right: 6px; }
+.geam-thread .fix .hunk .del { background: var(--del-line); }
+.geam-thread .fix .hunk .del::before { content: "−"; color: var(--del); margin-right: 6px; }
+.geam-thread .fix .hunk .ctx { color: var(--muted); }
+.geam-thread .fix .hunk .ctx::before { content: " "; margin-right: 6px; }

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- A at 16 px: the same picture redrawn on the pixel grid (head, beak and eye bigger, edges on whole pixels) -->
+  <defs>
+    <clipPath id="tile"><rect width="16" height="16" rx="3"/></clipPath>
+    <clipPath id="head"><circle cx="7.5" cy="6" r="4"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="16" height="16" fill="#22606b"/>
+    <circle cx="7.5" cy="6" r="5" fill="#2a1c12"/>
+    <circle cx="7.5" cy="6" r="4" fill="#c48a52"/>
+    <rect x="7" y="7" width="5" height="3" fill="#f4dfbd" clip-path="url(#head)"/>
+    <rect x="9" y="4" width="2" height="2" fill="#2a1c12"/>
+    <path d="M11.5 3.5 L15.5 6 L11.5 8.5 Z" fill="#e8a33d"/>
+    <rect x="0" y="9" width="16" height="1" fill="#2a1c12"/>
+    <rect x="0" y="10" width="16" height="6" fill="#b4f0ec"/>
+    <path d="M5 10 L7 10 L5 15 L3 15 Z M8 10 L9 10 L7 15 L6 15 Z" fill="#fff"/>
+    <rect x="2" y="8" width="2" height="2" fill="#9a6537"/>
+    <rect x="12" y="8" width="2" height="2" fill="#9a6537"/>
+    <rect x=".5" y=".5" width="15" height="15" rx="2.5" fill="none" stroke="#5a98a6" stroke-width="1"/>
+  </g>
+</svg>

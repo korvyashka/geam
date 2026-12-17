@@ -1,0 +1,62 @@
+# Changelog
+
+What changed in each release of geam. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+A release takes its notes from the section named after its version (`## 0.1.0`, `## [0.1.0] - 2026-12-20` or
+`## 0.1.0 — 2026-12-20`): write it before running the release, and put the date in its heading.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
+
+The first public version. Linux only.
+
+### Added
+
+- A review window for the current branch: a GitHub-style diff against the PR's base (or the closest main line),
+  side by side or in one column, with a file tree, a filter, and Viewed marks that survive a reload.
+- Python code intelligence from basedpyright: Ctrl+click to the definition, hover, every use of a name
+  (Shift+F12), back and forward (Alt+←/→ and the mouse's side buttons).
+- Ctrl+P opens any file of the repo; Ctrl+Shift+F searches it, the branch's files first.
+- Comment threads under the line, on one line or a selection: send to Claude at once, keep back until
+  Finish review, or ask Claude to fix. Edit, delete, resolve, fold (z), walk them across files (t / Shift+T).
+  Threads whose code changed are marked Outdated.
+- Questions reach the Claude session that started the review over Claude Code's own messaging socket; typing
+  into its herdr pane is the fallback. Claude answers with `geam reply`, and the page shows it at once.
+- A Claude Code plugin: the `geam` skill, and hooks that make sure every question asked in the page gets its
+  answer there.
+- The page refreshes when the code changes on disk, and reloads itself after an update.
+- Themes, font size, and a `?` card with every control.
+- Everything runs in Docker; `geam` on the host is a small script. Any Chromium-based browser opens the window.
+- Install with one line: `install.sh` puts `geam` in `~/.local/bin` and pulls its image (linux/amd64 and
+  linux/arm64, on ghcr.io). `geam version`, `geam pull`, and `geam uninstall` to remove it all.
+- On-demand GitHub workflows: tests, and a release (tests, images, the GitHub Release with `install.sh`, the
+  plugin's version).
+- An app icon: a sparrow peeking over a pane of window glass, as hand-drawn SVG with PNGs from 16 to 512 px
+  (`src/web/icon/`). It is the favicon, the app window's icon and the README's header.
+- A sharp icon in the Linux dock / taskbar: opening a window (or `geam pull`) puts the app icon and two hidden
+  desktop entries that name the window into `~/.local/share` (`XDG_DATA_HOME`); `geam uninstall` removes them.
+- A mascot: a pixel-art sparrow carrying a pane of window glass (*geam*). It is the page's logo; it walks in the top bar while Claude is answering a thread, and stands
+  still otherwise (and always, with reduced motion).
+- Experimental, off by default (⚙ settings): under Claude's answer, the files it changed while answering, as a
+  folded compact diff whose changes jump to the code. Questions sent together say they share the change.
+- Claude's status beside the mascot: one short line while Claude works on your questions ("working on T3, T5
+  queued", "editing app.ts", "running tests", "reading main.py"), then "answered T3" or "done", which fades.
+  A new PostToolUse hook (`geam hook tool`) sends it, at most once a second and only in a session that owes a
+  review an answer; it sends a file's or a program's name, never contents.
+- Changed since you last looked: a file ticked Viewed keeps its text then; when it changes afterwards, the file
+  list shows a "changed" badge on it and each line changed since gets a thin bar beside its number.
+- A resolved comment whose code changes afterwards unfolds and says "Code changed after you resolved this"; it
+  stays resolved, and the mark goes with Dismiss or Resolve again.
+
+### Security
+
+- Code under review is quoted to Claude as data, so it cannot pose as geam's own text.
+- Every route needs the review's token; requests from other origins are refused; a Content-Security-Policy;
+  links only to http(s), mailto or relative addresses; images in replies are never loaded; symlinks cannot
+  lead out of the repo. Details in [docs/security.md](docs/security.md).
+
+[Unreleased]: https://github.com/korvyashka/geam/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/korvyashka/geam/releases/tag/v0.1.0

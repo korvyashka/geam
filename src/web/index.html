@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>geam</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/icon/geam.svg" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/icon/geam-16.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/icon/geam-32.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon/geam-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icon/geam-512.png" />
+  <link rel="stylesheet" href="/fonts/inter/400.css" />
+  <link rel="stylesheet" href="/fonts/inter/500.css" />
+  <link rel="stylesheet" href="/fonts/inter/600.css" />
+  <link rel="stylesheet" href="/fonts/jetbrains-mono/400.css" />
+  <link rel="stylesheet" href="/fonts/jetbrains-mono/700.css" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header id="top">
+    <span class="brand"><span id="mascot" title="geam"><img src="/mascot/geam-32.png" srcset="/mascot/geam-32.png 1x, /mascot/geam-64.png 2x" width="32" height="32" alt="" /><span class="walk"></span></span>geam</span>
+    <span id="branch"></span>
+    <span id="status" aria-live="polite"></span>
+    <span class="spacer"></span>
+    <select id="theme" title="Theme"></select>
+    <span class="font"><button id="font-down" title="Smaller (Ctrl+−)">A−</button><button id="font-up" title="Bigger (Ctrl+=)">A+</button></span>
+    <label class="toggle"><input type="checkbox" id="split" checked /> split</label>
+    <span id="tnav" title="Walk the comments (t / Shift+T)"><button id="tnav-prev" title="Previous comment (Shift+T)">‹</button><button id="tnav-mode"></button><button id="tnav-next" title="Next comment (t)">›</button></span>
+    <button id="finish">Finish review</button>
+    <span id="session" class="pill"></span>
+    <span id="conn" class="pill"></span>
+    <button id="settings-btn" title="Settings">⚙</button>
+    <button id="help-btn" title="Controls (?)">?</button>
+  </header>
+  <div id="main">
+    <aside id="side">
+      <div id="sidehead"><input id="filter" placeholder="Filter files" spellcheck="false" /><span id="viewcount"></span></div>
+      <nav id="files"></nav>
+      <div id="search" style="display:none">
+        <div class="bar"><input placeholder="Search the repo (Enter)" spellcheck="false" /><button class="close" title="Back to files (Esc)">✕</button></div>
+        <div class="results"></div>
+      </div>
+    </aside>
+    <section id="view">
+      <div id="filebar"><button id="back" title="Back (Alt+←)">←</button><span id="filename"></span><span id="filestat"></span><span class="spacer"></span><label id="viewed-box" title="Mark as viewed; it unticks itself if the file changes"><input type="checkbox" id="viewed" /> Viewed</label></div>
+      <div id="palette" style="display:none"><input placeholder="Go to file (Ctrl+P)" spellcheck="false" /><div class="list"></div></div>
+      <div id="editor"></div>
+      <button id="sel-comment" style="display:none" title="Comment on the selected lines (c)">💬 Comment <kbd>c</kbd></button>
+    </section>
+  </div>
+  <div id="help" hidden></div>
+  <div id="settings" hidden></div>
+  <script src="/vs/loader.js"></script>
+  <script src="/boot.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

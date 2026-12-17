@@ -1,0 +1,14 @@
+{
+  "description": "geam: note which review questions a session owes (UserPromptSubmit), show the review what Claude is doing on them (PostToolUse, one short phrase, at most once a second), and before it stops make sure each has its answer in the review page (Stop). All do nothing outside a geam review.",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/geam hook prompt", "timeout": 10 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit|MultiEdit|Write|NotebookEdit|Read|Grep|Glob|Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/geam hook tool", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/geam hook stop", "timeout": 120 }] }
+    ]
+  }
+}
