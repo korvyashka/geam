@@ -16,7 +16,7 @@ type ChangedFile = {
   viewed?: boolean;
   changedSinceViewed?: boolean;
 };
-/** the code Claude changed while answering (experimental): see src/server/fix.ts */
+/** the code Claude changed while answering: see src/server/fix.ts */
 type Hunk = { oldStart: number; newStart: number; at: number; lines: string[] };
 type FixFile = { path: string; status: "A" | "M" | "D"; additions: number; deletions: number; hunks: Hunk[]; skipped?: "binary" | "large"; truncated?: boolean };
 type Fix = { files: FixFile[]; together: string[]; meanwhile: string[] };
@@ -359,32 +359,8 @@ function setTheme(name: string) {
   $<HTMLSelectElement>("#theme").value = theme;
 }
 
-// ---------- ⚙ settings, remembered in this browser ----------
-/** Experimental: under Claude's answer, the files it changed while answering (off unless you turn it on). */
-let threadFix = localStorage.getItem("geam.threadFix") === "1";
-function showSettings(on: boolean) {
-  const el = $("#settings");
-  if (!el.dataset.built) {
-    el.dataset.built = "1";
-    el.innerHTML = `<div class="card"><h2>Settings</h2>
-      <label class="setting"><input type="checkbox" id="exp-thread-fix" />
-        <span><span class="what">Show what Claude changed under its answer</span> <span class="tag">experimental</span>
-        <span class="how">When you send a question, geam notes the files changed so far. When Claude answers, the files it changed meanwhile show under the answer, with a short diff; a click on a change takes you there.</span></span>
-      </label>
-      <div class="foot">Esc or a click outside closes this.</div></div>`;
-    el.onclick = (e) => {
-      if (e.target === el) showSettings(false);
-    };
-    const box = el.querySelector<HTMLInputElement>("#exp-thread-fix")!;
-    box.onchange = () => {
-      threadFix = box.checked;
-      localStorage.setItem("geam.threadFix", threadFix ? "1" : "0");
-      renderThreads();
-    };
-  }
-  el.querySelector<HTMLInputElement>("#exp-thread-fix")!.checked = threadFix;
-  el.hidden = !on;
-}
+// what an earlier version kept for its ⚙ setting: the fix under an answer is always shown now
+localStorage.removeItem("geam.threadFix");
 
 // ---------- ? : the controls ----------
 const HELP: [string, [string, string][]][] = [
@@ -668,7 +644,7 @@ function renderStatus() {
   el.classList.toggle("done", Boolean(state.status?.done));
 }
 
-// ---------- a thread's fix (experimental): the files Claude changed while answering, under its answer ----------
+// ---------- a thread's fix: the files Claude changed while answering, under its answer ----------
 /** Which fix boxes are unfolded (thread:message), so a redraw keeps them as they were. */
 const fixOpen = new Set<string>();
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -696,7 +672,7 @@ function fixHtml(id: string, i: number, fix: Fix): string {
     })
     .join("");
   const open = fixOpen.has(`${id}:${i}`) ? " open" : "";
-  return `<details class="fix" data-i="${i}"${open}><summary>Changed ${plural(fix.files.length, "file")} <span class="num"><span class="a">+${add}</span> <span class="d">−${del}</span></span><span class="tag">experimental</span></summary>${
+  return `<details class="fix" data-i="${i}"${open}><summary>Changed ${plural(fix.files.length, "file")} <span class="num"><span class="a">+${add}</span> <span class="d">−${del}</span></span></summary>${
     notes.map((n) => `<div class="shared">${escapeHtml(n)}</div>`).join("")
   }${files}</details>`;
 }
@@ -744,7 +720,7 @@ function threadDom(t: Thread): HTMLElement {
               m.edited ? ` <span class="edited">edited</span>` : ""
             }${m.sent === false ? ` <span class="unsent" title="Goes to Claude with Finish review">Not sent yet</span>` : ""}${
               m.author === "you" ? `<button class="link" data-edit="${i}">Edit</button>` : ""
-            }</div><div class="text">${md(m.text)}</div>${m.fix && threadFix ? fixHtml(t.id, i, m.fix) : ""}</div>`,
+            }</div><div class="text">${md(m.text)}</div>${m.fix ? fixHtml(t.id, i, m.fix) : ""}</div>`,
         )
         .join("")}
       ${
@@ -780,7 +756,7 @@ function threadDom(t: Thread): HTMLElement {
     if (!text) {
       // nothing typed: send what this thread kept back, or say what to do
       if (send && t.messages.some((m) => m.author === "you" && m.sent === false)) {
-        const r = await api(`/api/threads/${t.id}/send`, { fix, track: threadFix });
+        const r = await api(`/api/threads/${t.id}/send`, { fix });
         if (r.sendError) state.sendErrors.set(t.id, r.sendError);
         else state.sendErrors.delete(t.id);
         return onThread(r);
@@ -788,7 +764,7 @@ function threadDom(t: Thread): HTMLElement {
       ta.focus();
       return toast("Type a reply first");
     }
-    const r = await api(`/api/threads/${t.id}/messages`, { text, send, fix, track: threadFix });
+    const r = await api(`/api/threads/${t.id}/messages`, { text, send, fix });
     if (r.sendError) state.sendErrors.set(t.id, r.sendError);
     else state.sendErrors.delete(t.id);
     ta.value = "";
@@ -861,7 +837,7 @@ function draftDom(editor: any, side: Side, path: string, line: number, endLine: 
       ta.focus();
       return toast("Type a comment first");
     }
-    const t = await api("/api/threads", { path, side, line, endLine, text, send, fix, track: threadFix });
+    const t = await api("/api/threads", { path, side, line, endLine, text, send, fix });
     if (t.sendError) state.sendErrors.set(t.id, t.sendError);
     close();
     onThread(t);
@@ -1061,7 +1037,7 @@ function renderThreads(focused: Focus = draftFocus()) {
     const sigs = new Map<string, string>();
     want.forEach(unfoldOnChange);
     for (const t of want)
-      sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, t.endLine, threadFix]));
+      sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, t.endLine]));
     for (const d of drafts) sigs.set(newKey(d), `draft:${d.endLine}`);
     for (const [key, e] of [...map.entries()]) if (sigs.get(key) !== e.sig || e.model !== model || stale.has(key)) removeZone(editor, key);
     for (const t of want) {
@@ -1111,7 +1087,7 @@ function renderFinish() {
 }
 
 async function finishReview() {
-  const r = await api("/api/finish", { track: threadFix });
+  const r = await api("/api/finish", {});
   if (r.sendError) return toast(`Not sent: ${r.sendError}`, true);
   for (const t of (await api("/api/threads")).threads) state.threads.set(t.id, t);
   renderThreads();
@@ -1348,11 +1324,9 @@ window.addEventListener("unhandledrejection", (e) => {
   sel.onchange = () => setTheme(sel.value);
   setTheme(theme);
   $("#help-btn").onclick = () => showHelp(true);
-  $("#settings-btn").onclick = () => showSettings(true);
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && !$("#help").hidden) return showHelp(false);
-    if (e.key === "Escape" && !$("#settings").hidden) return showSettings(false);
     if (typing(e) || $("#palette").style.display === "block") return;
     const k = e.key;
     if (k === "?") showHelp(true);

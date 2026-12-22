@@ -115,7 +115,7 @@ pane. Not tested: a busy session (the docs say it reads the message between tool
 ## Next features (agreed 2026-12-16)
 Use case: building a complex feature with Claude in rounds, reviewing in geam instead of the chat.
 - Since last look: margin bar + file badge for what changed since you marked a file viewed.
-- Thread → its fix (experimental): the code Claude changed while answering a thread, under the answer.
+- Thread → its fix: the code Claude changed while answering a thread, under the answer.
 - Flag a resolved thread when the code under it changes later. (with "since last look")
 - Claude's status at the top ("working on T3", "editing app.ts", "running tests"), from the hooks, beside the
   mascot. (after the mascot)

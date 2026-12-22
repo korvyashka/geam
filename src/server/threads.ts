@@ -4,7 +4,7 @@ import type { Fix } from "./fix";
 
 export type Author = "you" | "claude";
 /** sent: false for a comment kept back for Finish review (or whose send failed); absent on older threads. */
-/** fix: on an answer, the code Claude changed since the question was sent (experimental, only when asked for) */
+/** fix: on an answer, the code Claude changed since the question was sent */
 export type Message = { author: Author; text: string; at: string; sent?: boolean; edited?: boolean; fix?: Fix };
 export type Anchor = { path: string; side: "old" | "new"; line: number; endLine: number };
 export type Thread = Anchor & {

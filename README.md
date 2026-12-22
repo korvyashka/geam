@@ -69,8 +69,7 @@ review**), or ask for a change (**Ask Claude to fix**).
 
 Resolved a comment, and its code changed later? The comment unfolds and says so.
 
-**Experimental**, off until you turn it on in ⚙: under Claude's answer, the files it changed while answering.
-Click a change to go there.
+Under Claude's answer, the files it changed while answering, as a short diff. Click a change to go there.
 
 ![Claude's answer with its "Changed 1 file" box unfolded: a short diff](docs/media/thread-fix.gif)
 

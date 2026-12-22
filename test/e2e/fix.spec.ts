@@ -1,4 +1,4 @@
-// Thread → its fix (experimental): under Claude's answer, the files it changed while answering, as a compact diff.
+// Thread → its fix: always on, under Claude's answer, the files it changed while answering, as a compact diff.
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -48,46 +48,41 @@ async function comment(page: Page, line: number, text: string, how: "Send to Cla
   return thread;
 }
 
-async function setExperimental(page: Page, on: boolean) {
-  await page.locator("#settings-btn").click();
-  const box = page.locator("#settings input#exp-thread-fix");
-  await expect(box).toBeVisible();
-  await box.setChecked(on);
-  await page.keyboard.press("Escape");
-  await expect(page.locator("#settings")).toBeHidden();
-}
-
 /** What Claude does while answering: edit two files. */
 function claudeEdits() {
   writeFileSync(files[0], saved[0].replace('"""Say hello."""', '"""Say hello, politely."""'));
   writeFileSync(files[1], saved[1] + "\n\ndef whisper(name: str) -> str:\n    return greet(name).lower()\n");
 }
 
-test("the setting is off by default, lives in the page's settings and is remembered", async ({ page }) => {
+test("nothing to turn on: no settings button, no experimental tag", async ({ page }) => {
   await openMain(page);
-  await page.locator("#settings-btn").click();
-  await expect(page.locator("#settings")).toContainText("experimental");
-  await expect(page.locator("#exp-thread-fix")).not.toBeChecked();
-  await page.locator("#exp-thread-fix").check();
-  await page.keyboard.press("Escape");
-  await page.reload();
-  await page.locator("#settings-btn").click();
-  await expect(page.locator("#exp-thread-fix")).toBeChecked();
+  await expect(page.locator("#settings-btn")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(/experimental/i);
 });
 
-test("off: an answer shows no changed files", async ({ page, request }) => {
+test("an answer that changed nothing shows no changed files", async ({ page, request }) => {
   await openMain(page);
-  const thread = await comment(page, 5, "Off: change it?", "Send to Claude");
+  const thread = await comment(page, 5, "Just explain it", "Send to Claude");
   const id = (await thread.getAttribute("data-thread"))!;
-  claudeEdits();
-  await request.post("/internal/reply", { ...H, data: { id, text: "changed" } });
-  await expect(thread).toContainText("changed");
+  await request.post("/internal/reply", { ...H, data: { id, text: "it is fine as it is" } });
+  await expect(thread).toContainText("it is fine as it is");
   await expect(thread.locator(".fix")).toHaveCount(0);
 });
 
-test("on: the answer shows the files Claude changed, folded, with a diff whose hunks jump to the code", async ({ page, request }) => {
+test("an old saved setting that had it off does not hide it", async ({ page, request }) => {
+  await page.goto(`/?t=${token}`);
+  await page.evaluate(() => localStorage.setItem("geam.threadFix", "0"));
   await openMain(page);
-  await setExperimental(page, true);
+  const thread = await comment(page, 5, "Old setting: change it?", "Send to Claude");
+  const id = (await thread.getAttribute("data-thread"))!;
+  claudeEdits();
+  await request.post("/internal/reply", { ...H, data: { id, text: "changed" } });
+  await expect(thread.locator(".fix summary")).toContainText("Changed 2 files");
+  await expect(thread.locator(".fix")).not.toContainText(/experimental/i);
+});
+
+test("the answer shows the files Claude changed, folded, with a diff whose hunks jump to the code", async ({ page, request }) => {
+  await openMain(page);
   const thread = await comment(page, 5, "Make it polite", "Send to Claude");
   const id = (await thread.getAttribute("data-thread"))!;
   claudeEdits();
@@ -111,17 +106,10 @@ test("on: the answer shows the files Claude changed, folded, with a diff whose h
   await expect
     .poll(() => page.evaluate(() => (window as any).geam.diffEditor().getModifiedEditor().getPosition()?.lineNumber))
     .toBe(2);
-
-  // turned off: the box goes, the answer stays
-  await page.locator("#files .file", { hasText: "main.py" }).click();
-  await setExperimental(page, false);
-  await expect(thread.locator(".fix")).toHaveCount(0);
-  await expect(thread).toContainText("Done: polite docstring");
 });
 
 test("questions sent together share the change, and each answer says so", async ({ page, request }) => {
   await openMain(page);
-  await setExperimental(page, true);
   // both on line 1, the one line always drawn (other specs' edits can fold the rest of the file away)
   const a = await comment(page, 1, "Together one", "Comment only");
   const b = await comment(page, 1, "Together two", "Comment only");
