@@ -16,6 +16,8 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 - Thread → its fix is a regular feature now, always on: under Claude's answer, the files it changed while
   answering. The ⚙ setting that turned it on is gone, with the ⚙ button; a setting saved as off no longer hides
   it.
+- Going to a thread (`t` / `Shift+T`, the counter's arrows, a file link to a line with an open thread) shows its
+  end when it is taller than the window: the last message and the reply box, not its top.
 
 ### Added
 
@@ -23,6 +25,11 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
   the line (`pkg/main.py:12`), the range (`:12-20`) or the column (`:12:5`) it names, lit up for a moment.
   Paths from the repo's root, with or without `./`, in code spans and in plain text; a bare name (`main.py`)
   only when one file has it. Not inside fenced code or real links.
+
+### Fixed
+
+- Sending a reply in a thread taller than the window no longer slides the thread out of view: the reply box
+  stays where it was, also when Claude's answer arrives and when another thread in the file grows.
 
 ## [0.1.0] - 2026-12-17
 

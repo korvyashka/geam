@@ -346,7 +346,13 @@ async function show(nav: Nav, push: boolean) {
     if (end > nav.line) ed.revealRangeInCenter(new monaco.Range(nav.line, 1, end, 1));
     else ed.revealLineInCenter(nav.line);
     ed.setPosition({ lineNumber: nav.line, column: nav.column ?? 1 });
-    if (nav.mark) highlight(ed, nav.line, end);
+    if (nav.mark) {
+      highlight(ed, nav.line, end);
+      // a link to lines under discussion lands on their open comment
+      const side = sideOf(ed);
+      const t = threadOrder().find((t) => t.status === "open" && t.path === nav.path && t.side === side && t.line <= end && t.endLine >= nav.line!);
+      if (t) showThread(t.id);
+    }
     ed.focus();
   }
   ($("#back") as HTMLButtonElement).disabled = state.history.length === 0;
@@ -551,12 +557,90 @@ function stopKeys(el: HTMLElement) {
   }
 }
 
+/** The comment last clicked or typed in: the one whose place on screen matters most. */
+let lastTouched: string | null = null;
+
+/** Where a box starts and ends in its editor's scroll, from Monaco's layout (its element moves only at the next draw). */
+function zoneSpan(editor: any, e: ZoneEntry) {
+  let top = editor.getBottomForLineNumber(e.zone.afterLineNumber);
+  for (const w of editor.getWhitespaces()) {
+    if (w.id === e.zoneId) return { top, bottom: top + w.height };
+    if (w.afterLineNumber === e.zone.afterLineNumber) top += w.height;
+  }
+  return null;
+}
+
+/**
+ * Scroll an editor. The two sides of a diff scroll together, and Monaco makes the side without the box as long
+ * as the other only a moment later: until then that side stops short, and pulls this one back with it. So
+ * this side does not listen to the other one until both are long enough.
+ */
+function scrollEditor(editor: any, top: number) {
+  const sides = [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor()];
+  const other = sides[1 - sides.indexOf(editor)];
+  const short = () => editor.getScrollTop() + other.getLayoutInfo().height > other.getScrollHeight();
+  const paired = sides.includes(editor) && top + other.getLayoutInfo().height > other.getScrollHeight();
+  if (paired && !Object.hasOwn(editor, "setScrollTop")) {
+    editor.setScrollTop = () => {}; // what the diff calls to follow the other side
+    let tries = 0;
+    const release = () => {
+      if (short() && ++tries < 20) return setTimeout(release, 10);
+      delete editor.setScrollTop;
+      other.setScrollTop(editor.getScrollTop());
+    };
+    setTimeout(release, 0); // after Monaco's own, set when the box changed
+  }
+  Object.getPrototypeOf(editor).setScrollTop.call(editor, Math.max(0, top), monaco.editor.ScrollType.Immediate);
+}
+
+/**
+ * Do something that adds, removes or resizes boxes, and leave the view where it was. What keeps its place is
+ * the box last touched, if it is in view, else what is at the top of the window (a box, or a line of code).
+ * A box keeps its top while that is on screen, else its end (the reply box), else the text being read; and the
+ * reply box of the one last touched stays on screen when the box outgrows the window.
+ */
+let holding = false;
+function holdView(editor: any, change: () => void) {
+  if (holding) return change();
+  const view = () => ({ from: editor.getScrollTop(), to: editor.getScrollTop() + editor.getLayoutInfo().height });
+  const was = view();
+  const inView = [...zoneMap(editor).values()]
+    .flatMap((e) => {
+      const at = e.model && e.model !== editor.getModel() ? null : zoneSpan(editor, e);
+      return at && at.bottom > was.from && at.top < was.to ? [{ key: e.key, ...at }] : [];
+    })
+    .sort((a, b) => a.top - b.top);
+  const touched = inView.find((b) => b.key === lastTouched);
+  const box = touched ?? inView.find((b) => b.top <= was.from);
+  const line = editor.getVisibleRanges()[0]?.startLineNumber;
+  const lineTop = line && editor.getTopForLineNumber(line);
+  holding = true;
+  try {
+    change();
+  } finally {
+    holding = false;
+  }
+  const entry = box && zoneMap(editor).get(box.key);
+  const now = entry && zoneSpan(editor, entry);
+  let top = was.from;
+  if (box && now) {
+    const topSeen = box.top >= was.from;
+    const endSeen = box.bottom <= was.to;
+    top += !topSeen && endSeen ? now.bottom - box.bottom : now.top - box.top;
+    if (touched && topSeen && endSeen) top = Math.max(top, now.bottom - (was.to - was.from));
+    if (now.bottom <= top) top = now.top - 48; // it shrank (folded) to somewhere above the window
+  } else if (line) top += editor.getTopForLineNumber(line) - lineTop;
+  if (Math.abs(top - editor.getScrollTop()) < 1) return;
+  scrollEditor(editor, top);
+}
+
 function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, draft = false) {
   const map = zoneMap(editor);
   const wrap = document.createElement("div");
   wrap.className = "geam-thread-zone";
   wrap.append(dom);
   stopKeys(wrap);
+  for (const ev of ["focusin", "mousedown"]) wrap.addEventListener(ev, () => (lastTouched = key));
   const zone = { afterLineNumber: afterLine, heightInPx: 120, domNode: wrap, suppressMouseDown: false };
   let zoneId = "";
   editor.changeViewZones((acc: any) => (zoneId = acc.addZone(zone)));
@@ -566,11 +650,10 @@ function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, 
     const h = Math.ceil(dom.getBoundingClientRect().height) + 4;
     if (h > 4 && Math.abs(h - zone.heightInPx) > 1) {
       zone.heightInPx = h;
-      editor.changeViewZones((acc: any) => acc.layoutZone(zoneId));
+      holdView(editor, () => editor.changeViewZones((acc: any) => acc.layoutZone(zoneId)));
     }
   };
   new ResizeObserver(fit).observe(dom);
-  requestAnimationFrame(fit);
   // The zone is as wide as the longest code line; the box takes the visible width of its pane instead, and
   // stays put when the code scrolls sideways (as GitHub's comments do).
   const place = () => {
@@ -579,6 +662,13 @@ function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, 
     dom.style.transform = `translateX(${editor.getScrollLeft()}px)`;
   };
   place();
+  // its real height from the start (Monaco keeps the box undrawn until the next frame): a box that begins
+  // small and grows back would lose the scroll position
+  const { display } = wrap.style;
+  wrap.style.display = "block";
+  fit();
+  wrap.style.display = display;
+  requestAnimationFrame(fit);
   const subs = [editor.onDidLayoutChange(place), editor.onDidScrollChange(place)];
   entry.off = () => subs.forEach((d) => d.dispose());
   return entry;
@@ -886,8 +976,8 @@ function draftDom(editor: any, side: Side, path: string, line: number, endLine: 
     close();
     onThread(t);
     // the saved comment keeps its place on screen (it can sit below other comments on the same line)
-    requestAnimationFrame(() => revealZone(editor, t.id, endLine));
-    setTimeout(() => revealZone(editor, t.id, endLine), 150);
+    requestAnimationFrame(() => revealZone(editor, t.id));
+    setTimeout(() => revealZone(editor, t.id), 150);
   };
   el.querySelector<HTMLButtonElement>('[data-act="cancel"]')!.onclick = close;
   el.querySelector<HTMLButtonElement>('[data-act="send"]')!.onclick = () => post(true);
@@ -908,7 +998,7 @@ function openDraft(editor: any, side: Side, line: number, endLine: number) {
   renderThreads();
   // the new box sits below any threads already on that line: scroll until its bottom is on screen
   // (thread boxes reach their real height a moment after they are drawn, so look again once they have)
-  const reveal = () => revealZone(editor, newKey(d), endLine);
+  const reveal = () => revealZone(editor, newKey(d));
   requestAnimationFrame(reveal);
   setTimeout(reveal, 150);
   setTimeout(() => {
@@ -987,7 +1077,7 @@ function restoreFocus(f: Focus) {
     if (a && a !== document.body && !(a as HTMLElement).dataset?.draft) return;
     const ta = document.querySelector(`textarea[data-draft="${CSS.escape(f.key)}"]`) as HTMLTextAreaElement | null;
     if (!ta || a === ta) return;
-    ta.focus();
+    ta.focus({ preventScroll: true });
     ta.setSelectionRange(f.at, f.at);
   };
   go();
@@ -995,13 +1085,18 @@ function restoreFocus(f: Focus) {
   setTimeout(go, 150);
 }
 
-/** Scroll so the box under endLine is on screen (the box is the last thing before the next line). */
-function revealZone(editor: any, key: string, endLine: number) {
-  const bottom = editor.getTopForLineNumber(endLine + 1);
-  const top = bottom - (zoneMap(editor).get(key)?.zone.heightInPx ?? 160);
+/** Scroll so a box is on screen: all of it when it fits, else its end (the last message and the reply box). */
+function revealZone(editor: any, key: string) {
+  const e = zoneMap(editor).get(key);
+  const at = e && zoneSpan(editor, e);
+  if (!at) return;
+  lastTouched = key;
+  const from = editor.getScrollTop();
   const height = editor.getLayoutInfo().height;
-  if (top < editor.getScrollTop()) editor.setScrollTop(Math.max(0, top - 48));
-  else if (bottom > editor.getScrollTop() + height) editor.setScrollTop(Math.min(top - 48, bottom - height + 24));
+  const end = at.bottom - height + 24;
+  if (at.bottom - at.top > height - 72) scrollEditor(editor, end);
+  else if (at.top < from) scrollEditor(editor, at.top - 48);
+  else if (at.bottom > from + height) scrollEditor(editor, end);
 }
 
 // ---------- walking the comments: t / Shift+T, or ‹ N open › in the top bar (click N for open only / all) ----------
@@ -1049,8 +1144,8 @@ async function stepThread(dir: 1 | -1) {
   if (!ed) return;
   lastEditor = ed;
   ed.setPosition({ lineNumber: t.endLine, column: 1 });
-  revealZone(ed, t.id, t.endLine);
-  setTimeout(() => revealZone(ed, t.id, t.endLine), 150); // once the box has its real height
+  revealZone(ed, t.id);
+  setTimeout(() => revealZone(ed, t.id), 150); // once the box has its real height
 }
 
 /** Scroll the file in view to a comment's box. */
@@ -1059,8 +1154,8 @@ function showThread(id: string) {
   const views = editorsInView();
   const ed = t && (views.find((v) => v.side === t.side) ?? views[0])?.editor;
   if (!ed) return;
-  revealZone(ed, t.id, t.endLine);
-  setTimeout(() => revealZone(ed, t.id, t.endLine), 150); // once the boxes have their real height
+  revealZone(ed, t.id);
+  setTimeout(() => revealZone(ed, t.id), 150); // once the boxes have their real height
 }
 
 /** Draw a comment's box again even though the comment did not change (to undo a half-done edit). */
@@ -1083,17 +1178,19 @@ function renderThreads(focused: Focus = draftFocus()) {
     for (const t of want)
       sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, t.endLine, treeVersion]));
     for (const d of drafts) sigs.set(newKey(d), `draft:${d.endLine}`);
-    for (const [key, e] of [...map.entries()]) if (sigs.get(key) !== e.sig || e.model !== model || stale.has(key)) removeZone(editor, key);
-    for (const t of want) {
-      if (map.has(t.id)) continue;
-      const e = addZone(editor, t.id, t.endLine, threadDom(t));
-      Object.assign(e, { sig: sigs.get(t.id), model });
-    }
-    for (const d of drafts) {
-      if (map.has(newKey(d))) continue;
-      const e = addZone(editor, newKey(d), d.endLine, draftDom(editor, side, d.path, d.line, d.endLine), true);
-      Object.assign(e, { sig: sigs.get(newKey(d)), model });
-    }
+    holdView(editor, () => {
+      for (const [key, e] of [...map.entries()]) if (sigs.get(key) !== e.sig || e.model !== model || stale.has(key)) removeZone(editor, key);
+      for (const t of want) {
+        if (map.has(t.id)) continue;
+        const e = addZone(editor, t.id, t.endLine, threadDom(t));
+        Object.assign(e, { sig: sigs.get(t.id), model });
+      }
+      for (const d of drafts) {
+        if (map.has(newKey(d))) continue;
+        const e = addZone(editor, newKey(d), d.endLine, draftDom(editor, side, d.path, d.line, d.endLine), true);
+        Object.assign(e, { sig: sigs.get(newKey(d)), model });
+      }
+    });
     for (const t of want) stale.delete(t.id);
     const decos = want.flatMap((t) => [
       { range: new monaco.Range(t.line, 1, t.endLine, 1), options: { isWholeLine: true, className: "geam-thread-lines" } },
