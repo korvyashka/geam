@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const token = "e2e";
 
@@ -366,6 +366,36 @@ test("file tree: a folder folds, and the filter narrows the list", async ({ page
   await page.locator("#filter").fill("util");
   await expect(page.locator("#files .file:visible")).toHaveCount(1);
   await expect(page.locator("#files .file:visible")).toHaveText(/util\.py/);
+});
+
+test("the filter matches as fuzzily as Ctrl+P, best match first, and clearing it brings the order back", async ({ page }) => {
+  await openReview(page);
+  const names = page.locator("#files .file:visible .name");
+  await expect(names).toHaveText(["extra.py", "main.py", "util.py"]);
+  await page.locator("#filter").fill("xtpy"); // letters of e*xt*ra.*py*, not a substring
+  await expect(names).toHaveText(["extra.py"]);
+  await page.locator("#filter").fill("tpy"); // both match; the shorter path scores higher, as in Ctrl+P
+  await expect(names).toHaveText(["util.py", "extra.py"]);
+  await page.locator("#filter").fill("");
+  await expect(names).toHaveText(["extra.py", "main.py", "util.py"]);
+});
+
+test("the filter keeps each folder together: folders by their best match, each heading once", async ({ page }) => {
+  mkdirSync("/work/repo/shop", { recursive: true });
+  writeFileSync("/work/repo/shop/tax.py", "RATE = 0.2\n");
+  writeFileSync("/work/repo/shop/total.py", "TOTAL = 0\n");
+  try {
+    await page.goto(`/?t=${token}`);
+    await expect(page.locator("#files .file")).toHaveCount(5);
+    // best first alone: tax.py, extra.py, total.py — shop, pkg, shop
+    await page.locator("#filter").fill("ta");
+    await expect(page.locator("#files .dir")).toHaveText([/shop$/, /pkg$/]);
+    await expect(page.locator("#files .file:visible .name")).toHaveText(["tax.py", "total.py", "extra.py"]);
+  } finally {
+    rmSync("/work/repo/shop", { recursive: true, force: true });
+  }
+  await page.reload();
+  await expect(page.locator("#files .file")).toHaveCount(3);
 });
 
 test("Ctrl+P opens any file of the repo, unchanged ones too", async ({ page }) => {
