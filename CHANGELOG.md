@@ -13,6 +13,16 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 - The filter above the file list matches as fuzzily as Ctrl+P (`crtpy` finds `shop/cart.py`), still only over
   the changed files, with the best match first; an empty filter keeps the normal order.
+- Thread → its fix is a regular feature now, always on: under Claude's answer, the files it changed while
+  answering. The ⚙ setting that turned it on is gone, with the ⚙ button; a setting saved as off no longer hides
+  it.
+
+### Added
+
+- File names in a thread's text are links when the file is in the repo: a click opens it in the review, at
+  the line (`pkg/main.py:12`), the range (`:12-20`) or the column (`:12:5`) it names, lit up for a moment.
+  Paths from the repo's root, with or without `./`, in code spans and in plain text; a bare name (`main.py`)
+  only when one file has it. Not inside fenced code or real links.
 
 ## [0.1.0] - 2026-12-17
 

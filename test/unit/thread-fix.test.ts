@@ -1,4 +1,4 @@
-// The server's side of "thread → its fix": questions sent with track keep a snapshot; the answer carries the fix.
+// The server's side of "thread → its fix": every question sent keeps a snapshot; the answer carries the fix.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,13 +14,13 @@ describe("thread fix on the server", async () => {
   afterAll(() => srv.stop());
   const post = async (path: string, body: unknown) =>
     (await fetch(`${url}${path}`, { method: "POST", headers: { "x-geam-token": "tok", "content-type": "application/json" }, body: JSON.stringify(body) })).json();
-  const ask = (text: string, track: boolean, line = 1) => post("/api/threads", { path: "pkg/config.py", side: "new", line, endLine: line, text, track });
+  const ask = (text: string, line = 1, extra: object = {}) => post("/api/threads", { path: "pkg/config.py", side: "new", line, endLine: line, text, ...extra });
   const reply = (id: string, text: string) => post("/internal/reply", { id, text });
   const thread = async (id: string) => (await (await fetch(`${url}/api/threads`, { headers: { "x-geam-token": "tok" } })).json()).threads.find((t: any) => t.id === id);
   const answer = async (id: string) => (await thread(id)).messages.at(-1);
 
-  test("asked with the experimental setting on: the answer carries the files changed meanwhile", async () => {
-    const t = await ask("rename it?", true);
+  test("any question sent: the answer carries the files changed meanwhile, with nothing turned on", async () => {
+    const t = await ask("rename it?");
     writeFileSync(join(repo, "pkg/config.py"), 'NAME = "moon"\n');
     await reply(t.id, "done");
     const m = await answer(t.id);
@@ -29,24 +29,30 @@ describe("thread fix on the server", async () => {
     expect(m.fix.files[0].hunks[0].lines).toContain('+NAME = "moon"');
   });
 
-  test("asked with it off: no snapshot, no fix", async () => {
-    const t = await ask("and this?", false, 2);
+  test("a page that still sends track: false (the old setting, off) gets the fix all the same", async () => {
+    const t = await ask("and this?", 2, { track: false });
     writeFileSync(join(repo, "pkg/config.py"), 'NAME = "sun"\n');
     await reply(t.id, "done");
+    expect((await answer(t.id)).fix.files.map((f: any) => f.path)).toEqual(["pkg/config.py"]);
+  });
+
+  test("an answer that changed nothing carries no fix", async () => {
+    const t = await ask("just explain", 5);
+    await reply(t.id, "it is fine");
     expect((await answer(t.id)).fix).toBeUndefined();
   });
 
   test("a follow-up (and Send on a kept-back comment) takes a new snapshot", async () => {
-    const t = await ask("first", true, 3);
+    const t = await ask("first", 3);
     await reply(t.id, "nothing to change");
     expect((await answer(t.id)).fix).toBeUndefined();
-    await post(`/api/threads/${t.id}/messages`, { text: "now change it", track: true });
+    await post(`/api/threads/${t.id}/messages`, { text: "now change it" });
     writeFileSync(join(repo, "pkg/util.py"), "def greet(n):\n    return n\n");
     await reply(t.id, "changed");
     expect((await answer(t.id)).fix.files.map((f: any) => f.path)).toEqual(["pkg/util.py"]);
 
     await post(`/api/threads/${t.id}/messages`, { text: "kept back", send: false });
-    await post(`/api/threads/${t.id}/send`, { track: true });
+    await post(`/api/threads/${t.id}/send`, {});
     writeFileSync(join(repo, "pkg/extra.py"), "EXTRA = 2\n");
     await reply(t.id, "again");
     expect((await answer(t.id)).fix.files.map((f: any) => f.path)).toEqual(["pkg/extra.py"]);
@@ -55,7 +61,7 @@ describe("thread fix on the server", async () => {
   test("Finish review sends several at once: each answer says which threads share the change", async () => {
     const a = await post("/api/threads", { path: "pkg/main.py", side: "new", line: 1, endLine: 1, text: "one", send: false });
     const b = await post("/api/threads", { path: "pkg/main.py", side: "new", line: 2, endLine: 2, text: "two", send: false });
-    await post("/api/finish", { track: true });
+    await post("/api/finish", {});
     writeFileSync(join(repo, "pkg/main.py"), "print('both')\n");
     await reply(a.id, "did both");
     await reply(b.id, "see the other");
@@ -69,7 +75,7 @@ describe("thread fix on the server", async () => {
   });
 
   test("a reply never moves a fix onto another message, and a thread's fix survives a restart", async () => {
-    const t = await ask("persist?", true, 4);
+    const t = await ask("persist?", 4);
     writeFileSync(join(repo, "pkg/config.py"), 'NAME = "stars"\n');
     await reply(t.id, "done");
     srv.stop();

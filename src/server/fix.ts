@@ -1,5 +1,5 @@
 /**
- * A thread's fix (experimental): the code Claude changed while answering it.
+ * A thread's fix: the code Claude changed while answering it.
  *
  * When a question is sent, the working tree's changed files (what git sees as changed against the review's base,
  * plus the thread's own file) are kept as they are: a snapshot. A file not in it was then as it is at the base.

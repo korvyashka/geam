@@ -49,6 +49,9 @@ careful permissions, and read what it proposes before you accept it.
   `readonly`. Writable: only the review's state folder (`/state`) and the sockets that reach Claude (the session's messaging socket, herdr's).
 - **Escaping**: raw HTML in thread text and replies is shown as text; file names, previews, errors and search
   hits are escaped. Hover text from basedpyright goes through Monaco's own (untrusted) markdown renderer.
+- **File links in replies**: a file name in a reply becomes a link only when it is in the repo's file list
+  (`/api/ls`, behind the token like every route). The link carries the path in an escaped attribute and goes
+  nowhere by itself (`href="#"`); a click opens the file through `/api/file`, so `safePath` still decides.
 - **Logs**: the server prints no token, whatever it is asked.
 - **The status hook** (PostToolUse, `geam hook tool`) runs after Claude's tool calls but does nothing in a session
   that owes no review an answer. In one that does, it sends the review one phrase made of a file's name (Edit,

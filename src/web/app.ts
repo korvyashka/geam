@@ -1,6 +1,7 @@
 // geam page: GitHub-style diff in Monaco, Ctrl+click navigation, threads under the line, live updates.
 import { escapeHtml, md } from "./markdown";
 import { fuzzy, rankInFolders } from "./fuzzy";
+import { fileIndex as treeIndex, type FileIndex } from "./filelinks";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
 import { statusLine, type Status } from "../server/status";
@@ -17,7 +18,7 @@ type ChangedFile = {
   viewed?: boolean;
   changedSinceViewed?: boolean;
 };
-/** the code Claude changed while answering (experimental): see src/server/fix.ts */
+/** the code Claude changed while answering: see src/server/fix.ts */
 type Hunk = { oldStart: number; newStart: number; at: number; lines: string[] };
 type FixFile = { path: string; status: "A" | "M" | "D"; additions: number; deletions: number; hunks: Hunk[]; skipped?: "binary" | "large"; truncated?: boolean };
 type Fix = { files: FixFile[]; together: string[]; meanwhile: string[] };
@@ -34,7 +35,8 @@ type Thread = {
   /** set when the code under a resolved comment changed after it was resolved */
   changedSinceResolved?: string;
 };
-type Nav = { path: string; line?: number };
+/** endLine, column, mark: from a file link in a thread (`pkg/main.py:3-5`, `pkg/main.py:3:7`); mark lights the lines up */
+type Nav = { path: string; line?: number; endLine?: number; column?: number; mark?: boolean };
 type Side = "old" | "new";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -70,6 +72,8 @@ const state = {
   collapsed: new Set<string>(),
   filter: "",
   repoFiles: null as null | string[],
+  /** the tree's files, for the file names in threads that become links (null until /api/ls answered) */
+  tree: null as null | FileIndex,
   sendErrors: new Map<string, string>(),
   /** what Claude is doing, from the hooks (src/server/status.ts) */
   status: null as Status | null,
@@ -227,9 +231,34 @@ async function openPalette() {
   input.onblur = close;
   draw();
   if (!state.repoFiles) {
-    state.repoFiles = (await api("/api/ls")).files as string[];
+    await loadTree();
     if (box.style.display === "block") draw();
   }
+}
+
+/**
+ * The tree's files, from the server (behind the token like every route): the palette lists them, and a file
+ * name in a thread is a link only when it is one of them. Comments are drawn again when the list changed.
+ */
+let treeLoad: Promise<void> | null = null;
+/** goes up each time the list changes, so the comments' boxes are drawn again with it */
+let treeVersion = 0;
+function loadTree(): Promise<void> {
+  treeLoad ??= api("/api/ls").then(
+    ({ files }) => {
+      const before = state.repoFiles?.join("\0");
+      state.repoFiles = files as string[];
+      state.tree = treeIndex(state.repoFiles);
+      if (files.join("\0") === before) return;
+      treeVersion++;
+      if (state.current) renderThreads();
+    },
+    (e) => {
+      treeLoad = null;
+      throw e;
+    },
+  );
+  return treeLoad;
 }
 
 // ---------- Ctrl+Shift+F: search the repo ----------
@@ -313,12 +342,40 @@ async function show(nav: Nav, push: boolean) {
   else await showCode(nav.path);
   if (nav.line) {
     const ed = state.current!.kind === "diff" ? diffEditor.getModifiedEditor() : codeEditor;
-    ed.revealLineInCenter(nav.line);
-    ed.setPosition({ lineNumber: nav.line, column: 1 });
+    const end = Math.max(nav.line, nav.endLine ?? nav.line);
+    if (end > nav.line) ed.revealRangeInCenter(new monaco.Range(nav.line, 1, end, 1));
+    else ed.revealLineInCenter(nav.line);
+    ed.setPosition({ lineNumber: nav.line, column: nav.column ?? 1 });
+    if (nav.mark) highlight(ed, nav.line, end);
     ed.focus();
   }
   ($("#back") as HTMLButtonElement).disabled = state.history.length === 0;
   renderFiles();
+}
+
+/** The lines a file link pointed at, marked for a few seconds (a click elsewhere would hide a selection). */
+let gotoMark: { decos: any; timer: number } | null = null;
+function highlight(ed: any, line: number, endLine: number) {
+  if (gotoMark) {
+    gotoMark.decos.clear();
+    clearTimeout(gotoMark.timer);
+  }
+  const decos = ed.createDecorationsCollection([
+    { range: new monaco.Range(line, 1, endLine, 1), options: { isWholeLine: true, className: "geam-goto-lines" } },
+  ]);
+  gotoMark = { decos, timer: window.setTimeout(() => decos.clear(), 4000) };
+}
+
+/** A file name in a thread's text (markdown.ts made it a link): open that file there, as Ctrl+click does. */
+function wireFileLinks(el: HTMLElement) {
+  el.querySelectorAll<HTMLAnchorElement>("a.filelink").forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const n = (k: string) => (a.dataset[k] ? Number(a.dataset[k]) : undefined);
+      open_({ path: a.dataset.path!, line: n("line"), endLine: n("endLine"), column: n("column"), mark: true });
+    };
+  });
 }
 
 function back() {
@@ -345,32 +402,8 @@ function setTheme(name: string) {
   $<HTMLSelectElement>("#theme").value = theme;
 }
 
-// ---------- ⚙ settings, remembered in this browser ----------
-/** Experimental: under Claude's answer, the files it changed while answering (off unless you turn it on). */
-let threadFix = localStorage.getItem("geam.threadFix") === "1";
-function showSettings(on: boolean) {
-  const el = $("#settings");
-  if (!el.dataset.built) {
-    el.dataset.built = "1";
-    el.innerHTML = `<div class="card"><h2>Settings</h2>
-      <label class="setting"><input type="checkbox" id="exp-thread-fix" />
-        <span><span class="what">Show what Claude changed under its answer</span> <span class="tag">experimental</span>
-        <span class="how">When you send a question, geam notes the files changed so far. When Claude answers, the files it changed meanwhile show under the answer, with a short diff; a click on a change takes you there.</span></span>
-      </label>
-      <div class="foot">Esc or a click outside closes this.</div></div>`;
-    el.onclick = (e) => {
-      if (e.target === el) showSettings(false);
-    };
-    const box = el.querySelector<HTMLInputElement>("#exp-thread-fix")!;
-    box.onchange = () => {
-      threadFix = box.checked;
-      localStorage.setItem("geam.threadFix", threadFix ? "1" : "0");
-      renderThreads();
-    };
-  }
-  el.querySelector<HTMLInputElement>("#exp-thread-fix")!.checked = threadFix;
-  el.hidden = !on;
-}
+// what an earlier version kept for its ⚙ setting: the fix under an answer is always shown now
+localStorage.removeItem("geam.threadFix");
 
 // ---------- ? : the controls ----------
 const HELP: [string, [string, string][]][] = [
@@ -654,7 +687,7 @@ function renderStatus() {
   el.classList.toggle("done", Boolean(state.status?.done));
 }
 
-// ---------- a thread's fix (experimental): the files Claude changed while answering, under its answer ----------
+// ---------- a thread's fix: the files Claude changed while answering, under its answer ----------
 /** Which fix boxes are unfolded (thread:message), so a redraw keeps them as they were. */
 const fixOpen = new Set<string>();
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -682,7 +715,7 @@ function fixHtml(id: string, i: number, fix: Fix): string {
     })
     .join("");
   const open = fixOpen.has(`${id}:${i}`) ? " open" : "";
-  return `<details class="fix" data-i="${i}"${open}><summary>Changed ${plural(fix.files.length, "file")} <span class="num"><span class="a">+${add}</span> <span class="d">−${del}</span></span><span class="tag">experimental</span></summary>${
+  return `<details class="fix" data-i="${i}"${open}><summary>Changed ${plural(fix.files.length, "file")} <span class="num"><span class="a">+${add}</span> <span class="d">−${del}</span></span></summary>${
     notes.map((n) => `<div class="shared">${escapeHtml(n)}</div>`).join("")
   }${files}</details>`;
 }
@@ -730,7 +763,7 @@ function threadDom(t: Thread): HTMLElement {
               m.edited ? ` <span class="edited">edited</span>` : ""
             }${m.sent === false ? ` <span class="unsent" title="Goes to Claude with Finish review">Not sent yet</span>` : ""}${
               m.author === "you" ? `<button class="link" data-edit="${i}">Edit</button>` : ""
-            }</div><div class="text">${md(m.text)}</div>${m.fix && threadFix ? fixHtml(t.id, i, m.fix) : ""}</div>`,
+            }</div><div class="text">${md(m.text, state.tree)}</div>${m.fix ? fixHtml(t.id, i, m.fix) : ""}</div>`,
         )
         .join("")}
       ${
@@ -755,6 +788,7 @@ function threadDom(t: Thread): HTMLElement {
       </div>
     </div>`;
   wireFix(el, t);
+  wireFileLinks(el);
   (el.querySelector(".head") as HTMLElement).onclick = (e) => {
     if ((e.target as HTMLElement).closest("button, a")) return;
     setFolded([t.id], !el.classList.contains("folded"));
@@ -766,7 +800,7 @@ function threadDom(t: Thread): HTMLElement {
     if (!text) {
       // nothing typed: send what this thread kept back, or say what to do
       if (send && t.messages.some((m) => m.author === "you" && m.sent === false)) {
-        const r = await api(`/api/threads/${t.id}/send`, { fix, track: threadFix });
+        const r = await api(`/api/threads/${t.id}/send`, { fix });
         if (r.sendError) state.sendErrors.set(t.id, r.sendError);
         else state.sendErrors.delete(t.id);
         return onThread(r);
@@ -774,7 +808,7 @@ function threadDom(t: Thread): HTMLElement {
       ta.focus();
       return toast("Type a reply first");
     }
-    const r = await api(`/api/threads/${t.id}/messages`, { text, send, fix, track: threadFix });
+    const r = await api(`/api/threads/${t.id}/messages`, { text, send, fix });
     if (r.sendError) state.sendErrors.set(t.id, r.sendError);
     else state.sendErrors.delete(t.id);
     ta.value = "";
@@ -847,7 +881,7 @@ function draftDom(editor: any, side: Side, path: string, line: number, endLine: 
       ta.focus();
       return toast("Type a comment first");
     }
-    const t = await api("/api/threads", { path, side, line, endLine, text, send, fix, track: threadFix });
+    const t = await api("/api/threads", { path, side, line, endLine, text, send, fix });
     if (t.sendError) state.sendErrors.set(t.id, t.sendError);
     close();
     onThread(t);
@@ -1047,7 +1081,7 @@ function renderThreads(focused: Focus = draftFocus()) {
     const sigs = new Map<string, string>();
     want.forEach(unfoldOnChange);
     for (const t of want)
-      sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, t.endLine, threadFix]));
+      sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, t.endLine, treeVersion]));
     for (const d of drafts) sigs.set(newKey(d), `draft:${d.endLine}`);
     for (const [key, e] of [...map.entries()]) if (sigs.get(key) !== e.sig || e.model !== model || stale.has(key)) removeZone(editor, key);
     for (const t of want) {
@@ -1097,7 +1131,7 @@ function renderFinish() {
 }
 
 async function finishReview() {
-  const r = await api("/api/finish", { track: threadFix });
+  const r = await api("/api/finish", {});
   if (r.sendError) return toast(`Not sent: ${r.sendError}`, true);
   for (const t of (await api("/api/threads")).threads) state.threads.set(t.id, t);
   renderThreads();
@@ -1257,7 +1291,9 @@ async function onHello(build: string) {
 
 async function refresh() {
   state.files = (await api("/api/files")).files;
-  state.repoFiles = null;
+  // files may have come or gone: ask again (the file names in threads follow; the palette uses it too)
+  treeLoad = null;
+  loadTree().catch(() => {});
   renderFiles();
   if (!state.current) return;
   const ed = state.current.kind === "diff" ? diffEditor : codeEditor;
@@ -1334,11 +1370,9 @@ window.addEventListener("unhandledrejection", (e) => {
   sel.onchange = () => setTheme(sel.value);
   setTheme(theme);
   $("#help-btn").onclick = () => showHelp(true);
-  $("#settings-btn").onclick = () => showSettings(true);
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && !$("#help").hidden) return showHelp(false);
-    if (e.key === "Escape" && !$("#settings").hidden) return showSettings(false);
     if (typing(e) || $("#palette").style.display === "block") return;
     const k = e.key;
     if (k === "?") showHelp(true);
@@ -1411,6 +1445,7 @@ window.addEventListener("unhandledrejection", (e) => {
   });
 
   for (const t of (await api("/api/threads")).threads) state.threads.set(t.id, t);
+  loadTree().catch((e) => toast(`Could not list the repo's files: ${e.message}`, true));
   $("#finish").onclick = finishReview;
   renderFinish();
   state.files = (await api("/api/files")).files;

@@ -405,12 +405,6 @@ shot("thread-fix", async ({ page, request, rec }) => {
   await openReview(page);
   await openFile(page, "shop/coupons.py");
   await rec.start();
-  // the setting is off until you turn it on
-  await clickOn(page, page.locator("#settings-btn"));
-  await page.waitForTimeout(500);
-  await clickOn(page, page.locator("#exp-thread-fix"));
-  await page.waitForTimeout(700);
-  await page.keyboard.press("Escape");
   const { thread, id } = await ask(page, { line: 15, from: 5, to: 42 }, "Say what is wrong with the percentage.", "Ask Claude to fix");
   const c = claude(request);
   await page.waitForTimeout(300);

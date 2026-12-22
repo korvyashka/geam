@@ -221,28 +221,13 @@ body.claude-answering #mascot .walk { display: block; }
 .geam-thread.folded .msg, .geam-thread.folded .reply, .geam-thread.folded .waiting, .geam-thread.folded .error { display: none; }
 .geam-thread.folded .head .spacer { display: none; }
 
-/* ⚙ settings: a card like the controls' */
-#settings-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; cursor: pointer; height: 28px; width: 28px; padding: 0; font-size: 14px; }
-#settings-btn:hover { border-color: var(--accent); }
-#settings { position: fixed; inset: 0; z-index: 200; background: color-mix(in srgb, var(--bg) 60%, transparent); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; }
-#settings[hidden] { display: none; }
-#settings .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 20px 60px var(--shadow); padding: 18px 22px; width: min(560px, 92vw); }
-#settings h2 { margin: 0 0 12px; font-size: 1.1em; font-weight: 650; }
-#settings .setting { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 6px 0; }
-#settings .setting input { accent-color: var(--accent); margin-top: 3px; }
-#settings .what { font-weight: 550; }
-#settings .how { display: block; color: var(--muted); font-size: .88em; margin-top: 4px; line-height: 1.45; }
-#settings .foot { margin-top: 12px; color: var(--muted); font-size: .85em; }
-.tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; color: var(--claude); border: 1px solid color-mix(in srgb, var(--claude) 45%, transparent); border-radius: 999px; padding: 0 6px; }
-
-/* a thread's fix (experimental): the files Claude changed while answering, folded under the answer */
+/* a thread's fix: the files Claude changed while answering, folded under the answer */
 .geam-thread .fix { margin-top: 8px; border: 1px solid var(--soft); border-radius: 8px; background: var(--bg); font-size: 12px; }
 .geam-thread .fix summary { cursor: pointer; padding: 5px 10px; color: var(--muted); display: flex; gap: 8px; align-items: center; user-select: none; }
 .geam-thread .fix summary::before { content: "▸"; display: inline-block; width: 10px; }
 .geam-thread .fix[open] summary::before { content: "▾"; }
 .geam-thread .fix summary::-webkit-details-marker { display: none; }
 .geam-thread .fix summary:hover { color: var(--text); }
-.geam-thread .fix summary .tag { margin-left: auto; }
 .geam-thread .fix .shared { padding: 4px 10px; color: var(--mod); border-top: 1px solid var(--soft); }
 .geam-thread .fix .ffile { border-top: 1px solid var(--soft); }
 .geam-thread .fix .fhead { display: flex; gap: 8px; align-items: center; padding: 4px 10px; font-family: var(--mono); }
@@ -258,3 +243,8 @@ body.claude-answering #mascot .walk { display: block; }
 .geam-thread .fix .hunk .del::before { content: "−"; color: var(--del); margin-right: 6px; }
 .geam-thread .fix .hunk .ctx { color: var(--muted); }
 .geam-thread .fix .hunk .ctx::before { content: " "; margin-right: 6px; }
+/* the lines a file link in a thread pointed at, for a few seconds */
+.geam-goto-lines { background: var(--sel); }
+/* a file name in a thread that opens the file */
+.geam-thread .text a.filelink { color: var(--accent); text-decoration: none; border-bottom: 1px dotted currentColor; }
+.geam-thread .text a.filelink:hover { border-bottom-style: solid; }

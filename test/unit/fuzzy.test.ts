@@ -1,5 +1,7 @@
 // The fuzzy matcher shared by Ctrl+P and the file-list filter.
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fuzzy, rankInFolders } from "../../src/web/fuzzy";
 
 describe("fuzzy", () => {
@@ -22,5 +24,12 @@ describe("fuzzy", () => {
     expect(rankInFolders(files, (f) => f, "ta")).toEqual(["shop/tax.py", "shop/total.py", "pkg/extra.py"]);
     expect(rankInFolders(files, (f) => f, "zzz")).toEqual([]);
     expect(rankInFolders(files, (f) => f, "  ")).toEqual(files); // empty: the order as given
+  });
+
+  test("the file list's filter goes through it, not a plain substring match (a merge can bring that back)", () => {
+    const app = readFileSync(join(import.meta.dir, "../../src/web/app.ts"), "utf8");
+    const render = app.slice(app.indexOf("function renderFiles"), app.indexOf("for (const f of files)", app.indexOf("function renderFiles")));
+    expect(render).toContain("rankInFolders(state.files");
+    expect(render).not.toContain(".includes(");
   });
 });
