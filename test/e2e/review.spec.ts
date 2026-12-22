@@ -368,6 +368,18 @@ test("file tree: a folder folds, and the filter narrows the list", async ({ page
   await expect(page.locator("#files .file:visible")).toHaveText(/util\.py/);
 });
 
+test("the filter matches as fuzzily as Ctrl+P, best match first, and clearing it brings the order back", async ({ page }) => {
+  await openReview(page);
+  const names = page.locator("#files .file:visible .name");
+  await expect(names).toHaveText(["extra.py", "main.py", "util.py"]);
+  await page.locator("#filter").fill("xtpy"); // letters of e*xt*ra.*py*, not a substring
+  await expect(names).toHaveText(["extra.py"]);
+  await page.locator("#filter").fill("tpy"); // both match; the shorter path scores higher, as in Ctrl+P
+  await expect(names).toHaveText(["util.py", "extra.py"]);
+  await page.locator("#filter").fill("");
+  await expect(names).toHaveText(["extra.py", "main.py", "util.py"]);
+});
+
 test("Ctrl+P opens any file of the repo, unchanged ones too", async ({ page }) => {
   await openReview(page);
   await page.keyboard.press("Control+p");

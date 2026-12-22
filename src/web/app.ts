@@ -1,5 +1,6 @@
 // geam page: GitHub-style diff in Monaco, Ctrl+click navigation, threads under the line, live updates.
 import { escapeHtml, md } from "./markdown";
+import { fuzzy } from "./fuzzy";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
 import { statusLine, type Status } from "../server/status";
@@ -110,8 +111,15 @@ async function fileModel(path: string) {
 function renderFiles() {
   const nav = $("#files");
   nav.innerHTML = "";
-  const q = state.filter.toLowerCase();
-  const files = state.files.filter((f) => !q || f.path.toLowerCase().includes(q));
+  // as fuzzy as Ctrl+P, over the changed files only; best match first, the normal order when empty
+  const q = state.filter.trim();
+  const files = q
+    ? state.files
+        .map((f) => [f, fuzzy(f.path, q)] as const)
+        .filter(([, sc]) => sc >= 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([f]) => f)
+    : state.files;
   let lastDir: string | null = null;
   for (const f of files) {
     const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
@@ -160,21 +168,6 @@ async function setViewed(viewed: boolean) {
 }
 
 // ---------- Ctrl+P: any file of the repo ----------
-/** Subsequence match; higher is better: hits in the file name, runs of letters, short paths, changed files. */
-function fuzzy(path: string, q: string): number {
-  const p = path.toLowerCase();
-  const nameAt = p.lastIndexOf("/") + 1;
-  let score = 0, at = -1, run = 0;
-  for (const ch of q.toLowerCase().replace(/\s+/g, "")) {
-    const i = p.indexOf(ch, at + 1);
-    if (i < 0) return -1;
-    run = i === at + 1 ? run + 1 : 0;
-    score += 1 + run * 2 + (i >= nameAt ? 3 : 0);
-    at = i;
-  }
-  return score - p.length / 100;
-}
-
 async function openPalette() {
   const box = $("#palette");
   const input = box.querySelector("input") as HTMLInputElement;
@@ -389,7 +382,7 @@ function showSettings(on: boolean) {
 // ---------- ? : the controls ----------
 const HELP: [string, [string, string][]][] = [
   ["Reading", [["Next change", "n"], ["Previous change", "p"], ["Next file", "]"], ["Previous file", "["], ["Go to definition", "Ctrl+click"], ["Signature and docs", "~hover the name"], ["Every use of a name", "Shift+F12"], ["Back", "Alt+←"], ["Forward", "Alt+→"], ["Back / forward by mouse", "~the side buttons"]]],
-  ["Finding", [["Open any file", "Ctrl+P"], ["Search the repo", "Ctrl+Shift+F"], ["Filter the file list", "~the box above the files"]]],
+  ["Finding", [["Open any file", "Ctrl+P"], ["Search the repo", "Ctrl+Shift+F"], ["Filter the file list, as fuzzily as Ctrl+P", "~the box above the files"]]],
   ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Close a new comment", "Esc"]]],
   ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["These controls", "?"]]],
 ];

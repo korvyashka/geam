@@ -9,6 +9,11 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ## [Unreleased]
 
+### Changed
+
+- The filter above the file list matches as fuzzily as Ctrl+P (`crtpy` finds `shop/cart.py`), still only over
+  the changed files, with the best match first; an empty filter keeps the normal order.
+
 ## [0.1.0] - 2026-12-17
 
 The first public version. Linux only.
