@@ -1,6 +1,6 @@
 // The fuzzy matcher shared by Ctrl+P and the file-list filter.
 import { describe, expect, test } from "bun:test";
-import { fuzzy } from "../../src/web/fuzzy";
+import { fuzzy, rankInFolders } from "../../src/web/fuzzy";
 
 describe("fuzzy", () => {
   test("matches the letters in order, gaps allowed, case and spaces ignored", () => {
@@ -14,5 +14,13 @@ describe("fuzzy", () => {
     expect(fuzzy("pkg/cart.py", "cart")).toBeGreaterThan(fuzzy("cart/pkg.py", "cart"));
     expect(fuzzy("pkg/cart.py", "cart")).toBeGreaterThan(fuzzy("pkg/cxaxrxt.py", "cart"));
     expect(fuzzy("a/util.py", "util")).toBeGreaterThan(fuzzy("abc/util.py", "util"));
+  });
+
+  test("the file list's order: folders by their best file, files by score inside, each folder once", () => {
+    const files = ["pkg/extra.py", "pkg/main.py", "pkg/util.py", "shop/tax.py", "shop/total.py"];
+    // best first alone would give tax, extra, total: shop, pkg, shop
+    expect(rankInFolders(files, (f) => f, "ta")).toEqual(["shop/tax.py", "shop/total.py", "pkg/extra.py"]);
+    expect(rankInFolders(files, (f) => f, "zzz")).toEqual([]);
+    expect(rankInFolders(files, (f) => f, "  ")).toEqual(files); // empty: the order as given
   });
 });

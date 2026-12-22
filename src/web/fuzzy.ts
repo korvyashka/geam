@@ -14,3 +14,20 @@ export function fuzzy(path: string, q: string): number {
   }
   return score - p.length / 100;
 }
+
+const folder = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+
+/**
+ * The file list's order for a query: matches only, folders by their best file, files by score inside each,
+ * so each folder heading shows once. An empty query keeps the order as given.
+ */
+export function rankInFolders<T>(items: T[], path: (item: T) => string, q: string): T[] {
+  if (!q.trim()) return items;
+  const hits = items
+    .map((item) => ({ item, dir: folder(path(item)), score: fuzzy(path(item), q) }))
+    .filter((h) => h.score >= 0)
+    .sort((a, b) => b.score - a.score);
+  const best = new Map<string, number>();
+  for (const h of hits) if (!best.has(h.dir)) best.set(h.dir, best.size);
+  return hits.sort((a, b) => best.get(a.dir)! - best.get(b.dir)!).map((h) => h.item);
+}

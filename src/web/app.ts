@@ -1,6 +1,6 @@
 // geam page: GitHub-style diff in Monaco, Ctrl+click navigation, threads under the line, live updates.
 import { escapeHtml, md } from "./markdown";
-import { fuzzy } from "./fuzzy";
+import { fuzzy, rankInFolders } from "./fuzzy";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
 import { statusLine, type Status } from "../server/status";
@@ -112,14 +112,7 @@ function renderFiles() {
   const nav = $("#files");
   nav.innerHTML = "";
   // as fuzzy as Ctrl+P, over the changed files only; best match first, the normal order when empty
-  const q = state.filter.trim();
-  const files = q
-    ? state.files
-        .map((f) => [f, fuzzy(f.path, q)] as const)
-        .filter(([, sc]) => sc >= 0)
-        .sort((a, b) => b[1] - a[1])
-        .map(([f]) => f)
-    : state.files;
+  const files = rankInFolders(state.files, (f) => f.path, state.filter);
   let lastDir: string | null = null;
   for (const f of files) {
     const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
