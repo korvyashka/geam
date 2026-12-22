@@ -258,3 +258,8 @@ body.claude-answering #mascot .walk { display: block; }
 .geam-thread .fix .hunk .del::before { content: "−"; color: var(--del); margin-right: 6px; }
 .geam-thread .fix .hunk .ctx { color: var(--muted); }
 .geam-thread .fix .hunk .ctx::before { content: " "; margin-right: 6px; }
+/* the lines a file link in a thread pointed at, for a few seconds */
+.geam-goto-lines { background: var(--sel); }
+/* a file name in a thread that opens the file */
+.geam-thread .text a.filelink { color: var(--accent); text-decoration: none; border-bottom: 1px dotted currentColor; }
+.geam-thread .text a.filelink:hover { border-bottom-style: solid; }
