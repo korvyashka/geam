@@ -69,6 +69,8 @@ review**), or ask for a change (**Ask Claude to fix**).
 
 Resolved a comment, and its code changed later? The comment unfolds and says so.
 
+A file name in Claude's answer (`pkg/main.py:12`, `:12-20`, `./pkg/main.py`) is a link: click it to open the file there, at that line.
+
 Under Claude's answer, the files it changed while answering, as a short diff. Click a change to go there.
 
 ![Claude's answer with its "Changed 1 file" box unfolded: a short diff](docs/media/thread-fix.gif)
