@@ -9,6 +9,12 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ## [Unreleased]
 
+### Changed
+
+- Thread → its fix is a regular feature now, always on: under Claude's answer, the files it changed while
+  answering. The ⚙ setting that turned it on is gone, with the ⚙ button; a setting saved as off no longer hides
+  it.
+
 ## [0.1.0] - 2026-12-17
 
 The first public version. Linux only.

@@ -25,7 +25,7 @@ whenever the page's look changes. Each gif must stay under 2 MB; the run fails o
 | `walk-fold.gif` | t walks the comments across files, z folds and unfolds them |
 | `answering.gif` | Ask Claude to fix on a line: the sparrow walks, the status line says "working on T1", then "editing cart.py", the diff refreshes, the answer appears |
 | `since-viewed.gif` | a file is marked Viewed, then its code changes: the "changed" badge in the list, the bars beside the changed lines |
-| `thread-fix.gif` | the experimental setting turned on, then Claude's answer with its "Changed 1 file" box unfolded |
+| `thread-fix.gif` | Ask Claude to fix, then Claude's answer with its "Changed 1 file" box unfolded |
 
 The gifs are kept out of the Docker image (`.dockerignore`).
 

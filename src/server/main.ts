@@ -98,7 +98,7 @@ export async function startServer(o: Options) {
   const review = o.review ?? basename(resolve(o.stateDir)); // in the container the state folder is /state
   const threads = new ThreadStore(join(o.stateDir, "threads.json"));
   const viewed = new ViewedStore(join(o.stateDir, "viewed.json"));
-  // experimental: what the working tree looked like when each question was sent, for the answer's fix
+  // what the working tree looked like when each question was sent, for the answer's fix
   const fixes = new FixTracker(repo, join(o.stateDir, "fixes.json"));
   // what the review shows for a file: its new text, or the fact that it was deleted
   const printOf = async (f: Pick<ChangedFile, "path" | "status">) =>
@@ -205,11 +205,11 @@ export async function startServer(o: Options) {
     }
   };
   /**
-   * Ask Claude now; on success the thread's kept-back messages count as delivered. track (the page's experimental
-   * setting): first keep the working tree as it is, so the answer can show what Claude changed for it.
+   * Ask Claude now; on success the thread's kept-back messages count as delivered. First the working tree is kept
+   * as it is, so the answer can show what Claude changed for it.
    */
-  const send = async (t: Thread, text: string, fix = false, track = false) => {
-    if (track) await fixes.asked([t.id], base, [t.path]).catch(() => {}); // never in the way of the question
+  const send = async (t: Thread, text: string, fix = false) => {
+    await fixes.asked([t.id], base, [t.path]).catch(() => {}); // never in the way of the question
     const error = await deliver(questionPrompt(review, t, text, fix));
     if (!error) threads.markSent(t.id);
     return error;
@@ -256,7 +256,7 @@ export async function startServer(o: Options) {
       return json({ threads: threads.list(), unsent: threads.unsent().reduce((n, x) => n + x.messages.length, 0) });
     if (p === "/api/finish" && req.method === "POST") {
       const items = threads.unsent();
-      if (body.track === true) await fixes.asked(items.map((i) => i.thread.id), base, items.map((i) => i.thread.path)).catch(() => {});
+      await fixes.asked(items.map((i) => i.thread.id), base, items.map((i) => i.thread.path)).catch(() => {});
       const error = await deliver(finishPrompt(review, items));
       if (!error) {
         threads.markSent();
@@ -268,7 +268,7 @@ export async function startServer(o: Options) {
       const anchor = { path: safePath(body.path), side: (body.side === "old" ? "old" : "new") as "old" | "new", line: body.line, endLine: body.endLine ?? body.line };
       const text0 = await fileAt(repo, anchor.side === "old" ? base : null, anchor.path);
       const t = threads.create(anchor, String(body.text ?? ""), { sent: false, code: codeAt(text0, anchor.line, anchor.endLine) });
-      const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix), body.track === true);
+      const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix));
       broadcast({ type: "thread", thread: t });
       return json({ ...t, sendError: error });
     }
@@ -301,7 +301,7 @@ export async function startServer(o: Options) {
       if (!t) return json({ error: "no such thread" }, 404);
       const kept = threads.unsent().find((u) => u.thread.id === t.id)?.messages ?? [];
       if (!kept.length) return json({ error: "nothing to send" }, 400);
-      const error = await send(t, kept.map((m) => m.text).join("\n\n"), Boolean(body.fix), body.track === true);
+      const error = await send(t, kept.map((m) => m.text).join("\n\n"), Boolean(body.fix));
       broadcast({ type: "thread", thread: t });
       return json({ ...t, sendError: error });
     }
@@ -316,7 +316,7 @@ export async function startServer(o: Options) {
         return json(t);
       }
       const t = threads.addMessage(id, "you", String(body.text ?? ""), { sent: false });
-      const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix), body.track === true);
+      const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix));
       broadcast({ type: "thread", thread: t });
       return json({ ...t, sendError: error });
     }
@@ -344,7 +344,7 @@ export async function startServer(o: Options) {
     if (p === "/internal/reply" && req.method === "POST") {
       const body = await req.json().catch(() => ({}));
       if (!threads.get(body.id)) return json({ error: `no thread ${body.id}` }, 404);
-      // the code changed since the question was sent (only for questions sent with the experimental setting on)
+      // the code changed since the question was sent
       const fix = await fixes.answered(body.id).catch(() => null);
       const t = threads.addMessage(body.id, "claude", String(body.text ?? ""), { fix });
       broadcast({ type: "thread", thread: t });
