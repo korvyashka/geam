@@ -21,6 +21,11 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Added
 
+- The page works on a phone: on a small screen the diff is one column with wrapped lines, the file list is a
+  drawer (☰), and a bar at the bottom has buttons for the next / previous change, file and comment, Viewed and
+  Finish review. Tap a line number to comment on it, then another to take in the lines between; press a name for
+  a moment to go to its definition. The on-screen keyboard leaves the box you type in on screen. A wide window
+  is as it was.
 - File names in a thread's text are links when the file is in the repo: a click opens it in the review, at
   the line (`pkg/main.py:12`), the range (`:12-20`) or the column (`:12:5`) it names, lit up for a moment.
   Paths from the repo's root, with or without `./`, in code spans and in plain text; a bare name (`main.py`)
@@ -30,6 +35,7 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 - Sending a reply in a thread taller than the window no longer slides the thread out of view: the reply box
   stays where it was, also when Claude's answer arrives and when another thread in the file grows.
+- Going to a thread lands on it also when lines above it are wrapped or hidden and other threads share its line.
 
 ## [0.1.0] - 2026-12-17
 

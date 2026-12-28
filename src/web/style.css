@@ -248,3 +248,81 @@ body.claude-answering #mascot .walk { display: block; }
 /* a file name in a thread that opens the file */
 .geam-thread .text a.filelink { color: var(--accent); text-decoration: none; border-bottom: 1px dotted currentColor; }
 .geam-thread .text a.filelink:hover { border-bottom-style: solid; }
+
+/* ---------- a phone (html.phone, set by app.ts on a small screen) ----------
+   One bar on top (☰, back, the file's name), the code, a bar of buttons below. The top bar and the file list are
+   one drawer. The page takes the part of the screen the keyboard leaves (--seen, --seen-top). */
+#files-btn, #search-btn, #touchbar, #scrim { display: none; }
+#sel-def { position: absolute; z-index: 40; background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px var(--shadow); }
+.geam-thread .hint { display: none; }
+
+.phone { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior: none; --bar: 44px; }
+.phone body { position: fixed; top: var(--seen-top, 0); left: 0; width: 100%; height: var(--seen, 100dvh); display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none; }
+.phone button, .phone select, .phone label { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.phone input:not([type="checkbox"]), .phone textarea, .phone select { font-size: max(16px, var(--ui)) !important; }
+.phone #main { flex: 1; min-height: 0; height: auto; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.phone #sel-comment, .phone #sel-def { height: 42px; padding: 0 14px; font-size: 14px; white-space: nowrap; }
+.phone #sel-comment kbd { display: none; }
+
+.phone #filebar { flex: none; height: calc(var(--bar) + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 8px 0; gap: 6px; font-size: 14px; }
+.phone #filebar button { flex: none; width: 44px; height: 38px; padding: 0; font-size: 18px; }
+.phone #files-btn { display: block; position: relative; }
+.phone #filename { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; unicode-bidi: plaintext; }
+.phone #filestat { flex: none; }
+.phone #filebar .spacer, .phone #filebar #viewed-box { display: none !important; }
+/* what the hidden top bar would say, as a dot on ☰: no connection, or Claude at work */
+.phone.offline #files-btn::after, .phone body.claude-answering #files-btn::after { content: ""; position: absolute; top: 4px; right: 4px; width: 9px; height: 9px; border-radius: 50%; background: var(--claude); animation: geam-pulse 1.4s ease-in-out infinite; }
+.phone.offline #files-btn::after { background: var(--del); animation: none; }
+
+/* the drawer */
+.phone #side { display: none; position: fixed; top: 0; bottom: 0; left: 0; z-index: 90; width: min(360px, 88vw); resize: none; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); box-shadow: 8px 0 32px var(--shadow); }
+.phone.drawer #side { display: flex; }
+.phone.drawer #scrim { display: block; position: fixed; inset: 0; z-index: 80; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.phone #top { flex: none; height: auto; flex-wrap: wrap; padding: 10px; gap: 8px; }
+.phone #top .spacer, .phone #top .toggle, .phone #tnav, .phone #finish { display: none; }
+.phone #theme, .phone .font button, .phone #help-btn, .phone #search-btn { height: 40px; min-width: 40px; }
+.phone #search-btn { display: block; background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 0 10px; font-size: 13px; }
+.phone #files { overscroll-behavior: contain; }
+.phone #files .dir { padding: 10px 12px 6px; }
+.phone #files .file { min-height: 42px; }
+.phone #search .bar button { width: 44px; }
+.phone #search .hit { padding-top: 9px; padding-bottom: 9px; }
+
+/* the bar of buttons */
+.phone #touchbar { flex: none; display: flex; flex-wrap: wrap; gap: 5px; padding: 6px calc(8px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left)); background: var(--panel); border-top: 1px solid var(--border); font-size: 12px; user-select: none; -webkit-user-select: none; }
+#touchbar .walk-by { flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; background: var(--surface); white-space: nowrap; }
+#touchbar button { height: 42px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 14px; font-weight: 600; flex: 1 1 120px; padding: 0 10px; white-space: nowrap; }
+#touchbar .walk-by button { flex: none; width: 41px; padding: 0; border: none; background: none; font-size: 20px; font-weight: 500; }
+#touchbar button:active { background: var(--raised); }
+#touchbar button:disabled { opacity: .35; }
+#touchbar [data-do="viewed"][aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+#touchbar [data-do="viewed"][aria-pressed="true"]::before { content: "✓ "; }
+#touchbar [data-do="finish"] { background: var(--primary); border-color: transparent; color: var(--primary-text); }
+/* while typing, the room goes to the text */
+.phone.typing #touchbar { display: none; }
+@media (max-height: 500px) {
+  .phone #touchbar { flex-wrap: nowrap; }
+  .phone { --bar: 40px; }
+  .phone #filebar button { height: 36px; }
+  .phone.typing #filebar { display: none; }
+}
+
+/* a finger here scrolls the code (touch.ts), or a wide code block sideways: never the page */
+.phone .monaco-editor .margin { touch-action: none; }
+.phone .geam-thread-zone { touch-action: pan-x pinch-zoom; }
+
+/* threads: the whole width, buttons a finger can hit */
+.phone .geam-thread { padding: 6px 4px 10px 0; }
+.phone .geam-thread .box { box-shadow: none; }
+.phone .geam-thread .head { min-height: 42px; }
+.phone .geam-thread .msg, .phone .geam-thread .reply { padding: 10px; }
+.phone .geam-thread .actions .spacer { display: none; }
+.phone .geam-thread .actions button { flex: 1 1 40%; min-height: 42px; font-size: 14px; padding: 0 8px; }
+.phone .geam-thread button.link { min-height: 32px; padding: 0 8px; font-size: 13px; }
+.phone .geam-thread .hint { display: inline; }
+.phone .geam-thread .box:has(textarea:not(:placeholder-shown)) .hint { display: none; }
+@media (max-height: 500px) { .phone .geam-thread .actions button { flex: 1 1 auto; } }
+.phone .geam-thread .text { overflow-wrap: anywhere; }
+
+.phone #help .cols { grid-template-columns: 1fr; }
+.phone .toast { bottom: calc(120px + env(safe-area-inset-bottom)); width: max-content; max-width: 90vw; }

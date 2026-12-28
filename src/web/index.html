@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>geam</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/icon/geam.svg" />
   <link rel="icon" type="image/png" sizes="16x16" href="/icon/geam-16.png" />
@@ -32,7 +33,7 @@
   </header>
   <div id="main">
     <aside id="side">
-      <div id="sidehead"><input id="filter" placeholder="Filter files" spellcheck="false" /><span id="viewcount"></span></div>
+      <div id="sidehead"><input id="filter" placeholder="Filter files" spellcheck="false" /><span id="viewcount"></span><button id="search-btn" title="Search the repo">Search</button></div>
       <nav id="files"></nav>
       <div id="search" style="display:none">
         <div class="bar"><input placeholder="Search the repo (Enter)" spellcheck="false" /><button class="close" title="Back to files (Esc)">✕</button></div>
@@ -40,12 +41,21 @@
       </div>
     </aside>
     <section id="view">
-      <div id="filebar"><button id="back" title="Back (Alt+←)">←</button><span id="filename"></span><span id="filestat"></span><span class="spacer"></span><label id="viewed-box" title="Mark as viewed; it unticks itself if the file changes"><input type="checkbox" id="viewed" /> Viewed</label></div>
+      <div id="filebar"><button id="files-btn" title="Files" aria-label="Files">☰</button><button id="back" title="Back (Alt+←)">←</button><span id="filename"></span><span id="filestat"></span><span class="spacer"></span><label id="viewed-box" title="Mark as viewed; it unticks itself if the file changes"><input type="checkbox" id="viewed" /> Viewed</label></div>
       <div id="palette" style="display:none"><input placeholder="Go to file (Ctrl+P)" spellcheck="false" /><div class="list"></div></div>
       <div id="editor"></div>
       <button id="sel-comment" style="display:none" title="Comment on the selected lines (c)">💬 Comment <kbd>c</kbd></button>
+      <button id="sel-def" style="display:none">Go to definition</button>
     </section>
+    <div id="scrim"></div>
   </div>
+  <nav id="touchbar">
+    <span class="walk-by"><button data-do="change-prev" aria-label="Previous change">↑</button><span>Change</span><button data-do="change-next" aria-label="Next change">↓</button></span>
+    <span class="walk-by"><button data-do="file-prev" aria-label="Previous file">‹</button><span>File</span><button data-do="file-next" aria-label="Next file">›</button></span>
+    <span class="walk-by"><button data-do="thread-prev" aria-label="Previous comment">‹</button><span id="touch-threads"></span><button data-do="thread-next" aria-label="Next comment">›</button></span>
+    <button data-do="viewed" aria-pressed="false">Viewed</button>
+    <button data-do="finish">Finish review</button>
+  </nav>
   <div id="help" hidden></div>
   <script src="/vs/loader.js"></script>
   <script src="/boot.js"></script>
