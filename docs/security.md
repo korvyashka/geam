@@ -78,6 +78,13 @@ that it has the token already.
 address, and forgets the paired phones, so their cookies are worth nothing. Until then it stays on, over reboots too; `geam stop` ends a review, not
 phone access.
 
+**What stays on the phone.** To be readable without the network, the page keeps the open reviews' changed files, diffs,
+file names and comments in the browser's storage (IndexedDB) for that address: at most 12 MB of a review on screen, 4 MB
+of each of 8 others. A review that is closed is forgotten the next time the page asks for the list; all of it goes when
+the page finds that this browser is no longer paired. `geam phone --off` cannot reach a phone, so what it kept stays there until
+then: clear the browser's data for the address when you give a phone away. On this machine itself, nothing is written:
+the page keeps its copies in memory.
+
 **Known and accepted.**
 - A cookie belongs to an address, not to a port: the phone also sends its cookie to other things you serve on this
   machine at that address. Serve only what you trust there.

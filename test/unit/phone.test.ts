@@ -111,7 +111,7 @@ describe("the list server", async () => {
 
   test("unpaired: 401 and no data anywhere; a review's own token does not help", async () => {
     for (const c of ["", "geam_phone=", "geam_phone=wrong", `geam_phone=${one.token}`])
-      for (const p of ["/", `/r/${one.key}/`, `/r/${one.key}/?t=${one.token}`, `/r/${one.key}/api/files`, `/r/${one.key}/api/files?t=${one.token}`, `/r/${one.key}/app.js`, `/r/${one.key}/ws`, "/r/dddddddddddd/", "/nope"]) {
+      for (const p of ["/", `/r/${one.key}/`, `/r/${one.key}/?t=${one.token}`, `/r/${one.key}/api/files`, `/r/${one.key}/api/files?t=${one.token}`, `/r/${one.key}/app.js`, `/r/${one.key}/ws`, "/r/dddddddddddd/", "/reviews.json", "/list.js", "/nope"]) {
         const r = await ask(p, { cookie: c, "x-geam-token": one.token });
         expect([c, p, r.status]).toEqual([c, p, 401]);
         expect(await r.text()).not.toContain(basename(one.repo));
@@ -169,6 +169,18 @@ describe("the list server", async () => {
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(r.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  test("the list as data, for the page that switches by itself; the list page never loads itself again (offline that would end it)", async () => {
+    const r = await ask("/reviews.json", { cookie });
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const text = await r.text();
+    expect(JSON.parse(text).reviews.map((x: any) => x.key)).toEqual([one.key, two.key]);
+    expect(text).not.toContain("token-of-");
+    const page = await (await ask("/", { cookie })).text();
+    expect(page).not.toContain("http-equiv");
+    expect(page).toContain('<script src="/list.js">');
+    expect((await ask("/list.js", { cookie })).headers.get("content-type")).toContain("javascript");
   });
 
   test("a review opens under its own path: no token reaches the phone, and its policy names the phone's address", async () => {

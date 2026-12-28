@@ -89,12 +89,12 @@ ${body}
     },
   );
 
-/** The page that lists them; it loads itself again, so it stays true. */
-export const listPage = (reviews: Review[], href: (key: string) => string) =>
-  html(
-    reviews.length ? `<ul>${reviews.map((r) => reviewRow(r, href(r.key))).join("\n")}</ul>` : "<p>No review is open. Ask Claude to open one: this page shows it by itself.</p>",
-    200,
-    '<meta http-equiv="refresh" content="15" />',
-  );
+/** The page that lists them; it loads itself again, so it stays true, or has a script that sees to that. */
+export const listPage = (reviews: Review[], href: (key: string) => string, script = "") => {
+  const body = reviews.length ? `<ul>${reviews.map((r) => reviewRow(r, href(r.key))).join("\n")}</ul>` : "<p>No review is open. Ask Claude to open one: this page shows it by itself.</p>";
+  return script
+    ? html(`<p id="say" role="status" hidden>No internet. The list may be old.</p><main>${body}</main><script src="${script}"></script>`)
+    : html(body, 200, '<meta http-equiv="refresh" content="15" />');
+};
 
 export const gonePage = () => html('<p>This review is not open any more.</p><a href="/">The open reviews</a>', 502);

@@ -2,7 +2,8 @@
 // Beside it, a second review (its own token, port E2E_PORT+1), as when two geam windows are open in one browser,
 // and a control port (E2E_PORT+2) that restarts that second review under an open page, as a newer image would.
 // E2E_PORT+3 is the phone's list server, which has both reviews and answers as 192.0.2.1; the control port's /code
-// gives a pairing code. E2E_PORT+4 is this machine's own list of the two (geam list).
+// gives a pairing code. E2E_PORT+4 is this machine's own list of the two (geam list). E2E_PORT+5 is a second phone's list server,
+// as 127.0.0.1, for WebKit, which cannot be told where 192.0.2.1 is (its codes: /code5).
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { startDesk } from "../../src/server/desk";
@@ -49,7 +50,8 @@ await startServer({
 
 const reviews = `${work}/reviews-${Date.now()}`;
 const phone = `${reviews}/phone`;
-const second: Options = { build: "first", repo: `${work}/repo2`, port: port + 1, host: "127.0.0.1", token: "e2e-two", stateDir: states[1] };
+const phone5 = `${reviews}/phone5`;
+const second: Options = { repo: `${work}/repo2`, port: port + 1, host: "127.0.0.1", token: "e2e-two", stateDir: states[1] };
 let two = await startServer(second);
 Bun.serve({
   port: port + 2,
@@ -57,6 +59,7 @@ Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/code") return new Response(newPairing(phone));
+    if (url.pathname === "/code5") return new Response(newPairing(phone5));
     if (url.pathname !== "/restart") return new Response("not found", { status: 404 });
     // stopped for a moment, then up again at the same port and token, maybe as another build
     two.stop();
@@ -77,6 +80,9 @@ for (const [key, [at, token]] of Object.entries(both)) {
   writeFileSync(`${reviews}/${key}/port`, `${at}\n`);
 }
 startHub({ port: port + 3, reviews, stateDir: phone, at: (key) => `127.0.0.1:${both[key][0]}` });
+mkdirSync(phone5);
+writeFileSync(`${phone5}/origin`, `http://127.0.0.1:${port + 5}\n`);
+startHub({ port: port + 5, reviews, stateDir: phone5, at: (key) => `127.0.0.1:${both[key][0]}` });
 mkdirSync(`${reviews}/list`);
 writeFileSync(`${reviews}/list/token`, "e2e-list");
 startDesk({ port: port + 4, reviews, at: (key) => `127.0.0.1:${both[key][0]}` });

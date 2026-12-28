@@ -1,6 +1,7 @@
 // The reviews on a phone: one server at one fixed address, published on the one address the user set (`geam phone`).
 //   /pair      pairs a phone, once per code; its cookie then opens everything below
 //   /          the open reviews
+//   /reviews.json  the same, for the page, which switches between them by itself
 //   /r/<key>/  one review, passed on to its own server. The review's token is added here and
 //              never reaches the phone.
 import { policy, publicFile, secured } from "./page";
@@ -32,6 +33,33 @@ fetch("/pair", { method: "POST", body: location.hash.slice(1) }).then(
   (r) => (r.ok ? location.replace("/") : say("This link was used already, or is older than 24 hours. Run geam phone --pair for a new one.")),
   () => say("No connection. Load the page again."),
 );
+`;
+
+// The list keeps itself true, and stays when the network goes: loading the page then would leave the browser's error in
+// its place. A review takes the list's place in the history: its page brings a list of its own (web/app.ts).
+const LIST_JS = `const main = document.querySelector("main");
+const say = document.querySelector("#say");
+const get = (url) => fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) }).then(
+  (r) => ((say.hidden = true), r),
+  () => ((say.hidden = false), null),
+);
+const look = async () => {
+  const r = document.hidden ? null : await get("/");
+  if (!r) return;
+  const page = new DOMParser().parseFromString(await r.text(), "text/html");
+  const now = (page.querySelector("main") ?? page.body).innerHTML;
+  if (now !== main.innerHTML) main.innerHTML = now;
+};
+setInterval(look, 15000);
+document.addEventListener("visibilitychange", look);
+addEventListener("online", look);
+addEventListener("offline", look);
+addEventListener("click", async (e) => {
+  const a = e.target.closest("a");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  if (await get(a.href)) location.replace(a.href);
+});
 `;
 
 export function startHub(o: HubOptions) {
@@ -66,7 +94,9 @@ export function startHub(o: HubOptions) {
       if (p === "/pair") return secured(html('<p id="say">Pairing this phone…</p><script src="/pair.js"></script>'));
       if (!known) return secured(html("<p>This browser is not paired. Run <code>geam phone --pair</code> and open the link it prints here.</p>", 401));
 
-      if (p === "/") return remember(listPage(await list(), (key) => `/r/${key}/`), secret);
+      if (p === "/") return remember(listPage(await list(), (key) => `/r/${key}/`, "/list.js"), secret);
+      if (p === "/list.js") return secured(new Response(LIST_JS, { headers: { "content-type": "text/javascript; charset=utf-8" } }));
+      if (p === "/reviews.json") return secured(Response.json({ reviews: await list() }, { headers: { "cache-control": "no-store" } }));
       const m = /^\/r\/([^/]+)(?:\/(.*))?$/.exec(p);
       if (!m || !KEY.test(m[1])) return text("not found", 404);
       const [, key, rest] = m;

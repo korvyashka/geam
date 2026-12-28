@@ -5,6 +5,8 @@ import { fileIndex as treeIndex, type FileIndex } from "./filelinks";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
 import { wireTouch } from "./touch";
+import { contentPath, filePath, Keeper } from "./keep";
+import { watchNet } from "./net";
 import { reviewRow, type Review } from "../server/row";
 import { statusLine, type Status } from "../server/status";
 
@@ -17,6 +19,8 @@ type ChangedFile = {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** of its text now */
+  print?: string;
   viewed?: boolean;
   changedSinceViewed?: boolean;
 };
@@ -49,22 +53,173 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 const token = new URLSearchParams(location.search).get("t") ?? "";
 const auth: Record<string, string> = token ? { "x-geam-token": token } : {};
 
-/** The review's key when the page is at /r/<key>/ (on a phone, src/server/hub.ts); at / otherwise. */
+/** On a phone (src/server/hub.ts) the page is at /r/<key>/, and shows the other reviews by itself; at / otherwise. */
 const underPath = /^\/r\/([0-9a-f]+)\//.exec(location.pathname)?.[1];
+/** The review shown: its key on a phone, "" otherwise. */
+let review = underPath ?? "";
+/** Goes up when the page turns to another review: what was asked for the one before is dropped when it arrives. */
+let epoch = 0;
 /** All reviews share one address there, so what the browser keeps for one review carries its key. */
-const ownKey = (key: string) => (underPath ? `${key}:${underPath}` : key);
+const ownKey = (key: string) => (review ? `${key}:${review}` : key);
 
-async function api(path: string, body?: unknown): Promise<any> {
-  const r = await fetch(
-    path.slice(1), // relative: the page may be under a path
-    body === undefined
-      ? { headers: auth }
-      : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) },
-  );
-  const j = await r.json().catch(() => ({}));
+// ---------- requests; without the network, what was kept (keep.ts) ----------
+// On this machine the server stays reachable without the internet: nothing needs to go on the disk.
+const keeper = new Keeper(Boolean(underPath));
+keeper.hold(review);
+/** Files opened that are not in the branch's changes, and those opened before they were kept. */
+const opened = new Map<string, unknown>();
+/** No answer: not the server's refusal, which is an Error of its own. */
+class NoNet extends Error {}
+class TooLarge extends Error {}
+/** Not to be had without the network; its message is for the reader. */
+class Unavailable extends Error {}
+
+const at = (id: string, path: string) => (id ? `/r/${id}${path}` : path);
+const net = watchNet({
+  local: !underPath,
+  ask: (signal) => fetch(at(review, "/api/status"), { headers: auth, cache: "no-store", signal }),
+  changed: () => renderNet(),
+  back: () => reconnect(),
+  refused: () => void keeper.clear(), // phone access was taken back: the code goes too
+});
+
+/** One request to a review's server. */
+async function ask(id: string, path: string, body?: unknown): Promise<any> {
+  let r: Response;
+  let j: any;
+  try {
+    r = await fetch(
+      at(id, path),
+      body === undefined
+        ? { headers: auth }
+        : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) },
+    );
+    const text = await r.text(); // the network can go halfway through
+    try {
+      j = JSON.parse(text);
+    } catch {
+      if (r.ok) throw new Error("not from geam"); // a Wi-Fi's sign-in page
+      j = {};
+    }
+  } catch (e) {
+    throw new NoNet((e as Error).message);
+  }
   if (r.status === 401) throw new Error("401: this window is no longer let in (reopen it with geam open)");
+  if (r.status === 413) throw new TooLarge(j.error);
+  if (r.status === 502 && id) throw new NoNet("the review does not answer");
   if (!r.ok) throw new Error(j.error ?? `${r.status} ${r.statusText}`);
   return j;
+}
+
+/** The answers kept as they come; the changed files are kept by keepAll, which knows when they are out of date. */
+const KEPT = ["/api/info", "/api/files", "/api/threads", "/api/ls"];
+/** This review as it is shown now came from the copies, at least in part. */
+let fromCopies = false;
+
+async function copyOf(path: string): Promise<any> {
+  const copy = (await keeper.get(review, path)) ?? opened.get(review + path);
+  if (copy === undefined) throw new Unavailable(`${net.text().split(" — ")[0]}, and this was not kept on this device`);
+  fromCopies = true;
+  return copy;
+}
+
+async function read(path: string): Promise<any> {
+  if (net.down()) return copyOf(path);
+  const id = review;
+  const answer = ask(id, path);
+  try {
+    // no answer for a while: the network may have gone without a word
+    if (id) {
+      let timer = 0;
+      const slow = new Promise<"slow">((r) => (timer = window.setTimeout(() => r("slow"), 2000)));
+      const first = await Promise.race([answer, slow]).finally(() => clearTimeout(timer));
+      if (first === "slow") {
+        await net.probe();
+        if (net.down()) {
+          answer.catch(() => {});
+          return copyOf(path);
+        }
+      }
+    }
+    const j = await answer;
+    if (KEPT.includes(path)) void keeper.put(id, path, j);
+    else if (/^\/api\/(content|file)\?/.test(path)) {
+      opened.delete(id + path);
+      opened.set(id + path, j);
+      if (opened.size > 40) opened.delete(opened.keys().next().value!);
+    }
+    return j;
+  } catch (e) {
+    if (!(e instanceof NoNet)) throw e;
+    void net.probe();
+    return copyOf(path);
+  }
+}
+
+/** Requests that only Claude can answer. */
+const forClaude = (path: string, body: any) => path === "/api/finish" || path.endsWith("/send") || (/^\/api\/threads(\/T\d+\/messages)?$/.test(path) && body.send !== false);
+
+/**
+ * Comments whose answer did not arrive: each may have reached the server all the same. Once the network is back and
+ * the threads are here, the draft of one that did is forgotten, so it does not go twice.
+ */
+type Unsure = { review: string; draft: string; text: string; arrived: () => boolean };
+let unsure: Unsure[] = [];
+function maybeSent(path: string, body: any): Unsure | null {
+  const id = /^\/api\/threads\/(T\d+)\/messages$/.exec(path)?.[1];
+  if (!id && path !== "/api/threads") return null;
+  const count = () =>
+    id
+      ? (state.threads.get(id)?.messages ?? []).filter((m) => m.author === "you" && m.text === body.text).length
+      : [...state.threads.values()].filter((t) => t.path === body.path && t.side === body.side && t.messages[0]?.text === body.text).length;
+  const before = count();
+  return { review, draft: id ? `reply:${id}` : newKey(body), text: body.text, arrived: () => count() > before };
+}
+function settleUnsure() {
+  for (const u of unsure.filter((u) => u.review === review && u.arrived())) {
+    if ((draftTexts.get()[u.draft] ?? "").trim() !== u.text) continue; // changed since: a comment of its own
+    forgetText(u.draft);
+    newDrafts.set(newDrafts.get().filter((d) => newKey(d) !== u.draft));
+    if (u.draft.startsWith("reply:")) stale.add(u.draft.slice(6));
+  }
+  unsure = unsure.filter((u) => u.review !== review);
+}
+
+const writing = new Set<Promise<unknown>>();
+async function write(path: string, body: any): Promise<any> {
+  if (net.down() || (net.why() && forClaude(path, body))) throw new Unavailable(net.text());
+  const mine = maybeSent(path, body);
+  if (mine) unsure = [...unsure.filter((u) => u.review !== mine.review || u.draft !== mine.draft), mine];
+  const from = epoch;
+  const answer = ask(review, path, body);
+  writing.add(answer);
+  try {
+    const j = await answer;
+    if (from === epoch) unsure = unsure.filter((u) => u !== mine); // the caller forgets the draft now
+    return j;
+  } catch (e) {
+    if (!(e instanceof NoNet)) {
+      unsure = unsure.filter((u) => u !== mine);
+      throw e;
+    }
+    void net.probe();
+    throw new Unavailable("No answer: the connection may be gone. Try again when it is back.");
+  } finally {
+    writing.delete(answer);
+  }
+}
+
+/** Ask this review's server. An answer that comes when the page shows another review never arrives at the caller. */
+async function api(path: string, body?: unknown): Promise<any> {
+  const from = epoch;
+  const never = () => new Promise<never>(() => {});
+  try {
+    const j = await (body === undefined ? read(path) : write(path, body));
+    return from === epoch ? j : never();
+  } catch (e) {
+    if (from !== epoch) return never();
+    throw e;
+  }
 }
 
 const state = {
@@ -114,7 +269,7 @@ function upsertModel(uri: any, text: string, path: string) {
 }
 
 async function fileModel(path: string) {
-  const { text } = await api(`/api/file?path=${encodeURIComponent(path)}`);
+  const { text } = await api(filePath(path));
   return upsertModel(fileUri(path), text, path);
 }
 
@@ -156,6 +311,7 @@ function renderFiles() {
   $("#viewed-box").style.display = cur ? "" : "none";
   $<HTMLInputElement>("#viewed").checked = Boolean(cur?.viewed);
   renderTouchbar();
+  if (net.down()) $<HTMLInputElement>("#viewed").disabled = true;
 }
 
 /** Tick Viewed: remember it, then move on to the next file not yet viewed, as GitHub folds the file away. */
@@ -284,6 +440,7 @@ function showSearch(on: boolean) {
 async function runSearch(q: string) {
   const out = $("#search .results");
   out.innerHTML = `<div class="note">Searching…</div>`;
+  if (net.down()) return void (out.innerHTML = `<div class="note">${escapeHtml(net.text().split(" — ")[0])}: search is not available now</div>`);
   const { results } = await api(`/api/search?q=${encodeURIComponent(q)}`);
   out.innerHTML = results.length ? "" : `<div class="note">Nothing found</div>`;
   const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
@@ -460,11 +617,13 @@ function showHelp(on: boolean) {
 }
 
 // ---------- the open reviews: this window switches to the one you click (src/server/desk.ts) ----------
-/** The list's address, by the name this page uses for this machine; "" when there is none, and on a phone's own list. */
+/** The list's address, by the name this page uses for this machine; "" on a phone, where this page has it (listReviews). */
 let listAt = "";
+let hasList = false;
 function wireReviews(port: number | null) {
-  if (!port || underPath) return;
-  listAt = `http://${location.hostname}:${port}`;
+  if (hasList || (!port && !underPath)) return;
+  hasList = true;
+  if (!underPath) listAt = `http://${location.hostname}:${port}`;
   const btn = $("#reviews-btn");
   btn.hidden = false;
   btn.onclick = () => showReviews($("#reviews").hidden);
@@ -481,7 +640,7 @@ function wireReviews(port: number | null) {
 }
 function showReviews(on: boolean) {
   const el = $("#reviews");
-  if (!listAt || el.hidden === !on) return;
+  if (!hasList || el.hidden === !on) return;
   const btn = $("#reviews-btn");
   btn.setAttribute("aria-expanded", String(on));
   el.hidden = !on;
@@ -493,12 +652,16 @@ function showReviews(on: boolean) {
     el.style.left = `${Math.max(8, Math.min(b.left, innerWidth - el.offsetWidth - 8))}px`;
   };
   place();
-  // the browser's cookie for this review lets it in
-  fetch(`${listAt}/reviews.json`, { credentials: "include" })
-    .then(async (r) => {
-      if (!r.ok) throw new Error(`${r.status}`);
-      const { reviews } = (await r.json()) as { reviews: Review[] };
-      el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : `${listAt}/go/${r.key}`)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
+  const list = async () => {
+    if (underPath) return listReviews();
+    // the browser's cookie for this review lets it in
+    const r = await fetch(`${listAt}/reviews.json`, { credentials: "include" });
+    if (!r.ok) throw new Error(`${r.status}`);
+    return ((await r.json()) as { reviews: Review[] }).reviews;
+  };
+  list()
+    .then((reviews) => {
+      el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : underPath ? `/r/${r.key}/` : `${listAt}/go/${r.key}`)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
       const here = el.querySelector<HTMLElement>(".here a");
       if (here) here.onclick = (e) => {
         e.preventDefault();
@@ -564,7 +727,7 @@ function renderTouchbar() {
   const button = (name: string) => $<HTMLButtonElement>(`#touchbar [data-do="${name}"]`);
   const cur = state.files.find((f) => f.path === state.current?.path);
   for (const b of ["change-prev", "change-next"]) button(b).disabled = state.current?.kind !== "diff"; // a new file is one change
-  button("viewed").disabled = !cur;
+  button("viewed").disabled = !cur || net.down();
   button("viewed").setAttribute("aria-pressed", String(Boolean(cur?.viewed)));
 }
 function wireTouchbar() {
@@ -635,8 +798,7 @@ function applyFont() {
 }
 
 async function showDiff(f: ChangedFile, ready: () => boolean) {
-  const q = `path=${encodeURIComponent(f.path)}${f.oldPath ? `&oldPath=${encodeURIComponent(f.oldPath)}` : ""}`;
-  const c = await api(`/api/content?${q}`);
+  const c = await api(contentPath(f));
   if (!ready()) return false;
   const original = upsertModel(baseUri(f.oldPath ?? f.path), c.old, f.path);
   const modified = upsertModel(fileUri(f.path), c.new, f.path);
@@ -666,7 +828,7 @@ function markSince(editor: any, ranges: [number, number][] = []) {
 /** A new or deleted file, as GitHub shows it: one column, every line marked added (or removed). */
 const wholeDecos = new WeakMap<any, any>();
 async function showWhole(f: ChangedFile, side: Side, ready: () => boolean) {
-  const c = await api(`/api/content?path=${encodeURIComponent(f.path)}`);
+  const c = await api(contentPath(f));
   if (!ready()) return false;
   const m = side === "new" ? upsertModel(fileUri(f.path), c.new, f.path) : upsertModel(baseUri(f.path), c.old, f.path);
   codeEditor.setModel(m);
@@ -842,6 +1004,7 @@ function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, 
   const wrap = document.createElement("div");
   wrap.className = "geam-thread-zone";
   wrap.append(dom);
+  pauseButtons(wrap);
   stopKeys(wrap);
   // as iOS does by itself: a tap on Send leaves the caret in the box, and the keyboard up
   wrap.addEventListener("mousedown", (e) => phone && (e.target as Element).closest("button") && e.preventDefault());
@@ -891,11 +1054,11 @@ function removeZone(editor: any, key: string) {
 // ---------- drafts: what you are typing survives refreshes, file switches and reloads ----------
 type NewDraft = { path: string; side: Side; line: number; endLine: number };
 const store = <T,>(key: string, empty: T) => ({
-  get: (): T => JSON.parse(localStorage.getItem(key) ?? "null") ?? empty,
-  set: (v: T) => localStorage.setItem(key, JSON.stringify(v)),
+  get: (): T => JSON.parse(localStorage.getItem(ownKey(key)) ?? "null") ?? structuredClone(empty), // the caller changes what it gets
+  set: (v: T) => localStorage.setItem(ownKey(key), JSON.stringify(v)),
 });
-const draftTexts = store<Record<string, string>>(ownKey("geam.drafts"), {});
-const newDrafts = store<NewDraft[]>(ownKey("geam.newDrafts"), []);
+const draftTexts = store<Record<string, string>>("geam.drafts", {});
+const newDrafts = store<NewDraft[]>("geam.newDrafts", []);
 const newKey = (d: NewDraft) => `new:${d.path}:${d.side}:${d.line}:${d.endLine}`;
 
 /** Keep a textarea's text under a key, and put it back. */
@@ -916,10 +1079,9 @@ function forgetText(key: string) {
 }
 
 // ---------- folding: a comment shrinks to its header line (click it; z for every comment in the file) ----------
-const FOLD_KEY = ownKey("geam.folded");
 const foldChoices = (): Record<string, boolean> => {
   try {
-    return JSON.parse(localStorage.getItem(FOLD_KEY) ?? "{}");
+    return JSON.parse(localStorage.getItem(ownKey("geam.folded")) ?? "{}");
   } catch {
     return {};
   }
@@ -927,16 +1089,15 @@ const foldChoices = (): Record<string, boolean> => {
 /** Folded if you folded it; otherwise resolved comments are folded (unless their code changed since) and open ones are not. */
 const isFolded = (t: Thread) => foldChoices()[t.id] ?? (t.status === "resolved" && !t.changedSinceResolved);
 /** A resolved comment whose code just changed unfolds, once for each change, whatever you chose before. */
-const UNFOLDED_KEY = ownKey("geam.unfoldedFor");
 function unfoldOnChange(t: Thread) {
   if (!t.changedSinceResolved) return;
-  const seen: Record<string, string> = JSON.parse(localStorage.getItem(UNFOLDED_KEY) ?? "{}");
+  const seen: Record<string, string> = JSON.parse(localStorage.getItem(ownKey("geam.unfoldedFor")) ?? "{}");
   if (seen[t.id] === t.changedSinceResolved) return;
   seen[t.id] = t.changedSinceResolved;
-  localStorage.setItem(UNFOLDED_KEY, JSON.stringify(seen));
+  localStorage.setItem(ownKey("geam.unfoldedFor"), JSON.stringify(seen));
   const c = foldChoices();
   delete c[t.id];
-  localStorage.setItem(FOLD_KEY, JSON.stringify(c));
+  localStorage.setItem(ownKey("geam.folded"), JSON.stringify(c));
 }
 function setFolded(ids: string[], folded: boolean) {
   const c = foldChoices();
@@ -944,7 +1105,7 @@ function setFolded(ids: string[], folded: boolean) {
     c[id] = folded;
     for (const el of document.querySelectorAll(`.geam-thread[data-thread="${id}"]`)) el.classList.toggle("folded", folded);
   }
-  localStorage.setItem(FOLD_KEY, JSON.stringify(c));
+  localStorage.setItem(ownKey("geam.folded"), JSON.stringify(c));
 }
 /** z: fold every comment of the file in view, or unfold them all when all are folded already. */
 function toggleFoldAll() {
@@ -1465,6 +1626,7 @@ function renderThreads(focused: Focus = draftFocus()) {
 
 function onThreadDeleted(id: string) {
   state.threads.delete(id);
+  keepThreads();
   forgetText(`reply:${id}`);
   renderThreads();
   renderFiles();
@@ -1473,6 +1635,7 @@ function onThreadDeleted(id: string) {
 
 function onThread(t: Thread) {
   state.threads.set(t.id, t);
+  keepThreads();
   if (state.current?.path === t.path) renderThreads();
   renderFiles();
   renderFinish();
@@ -1562,25 +1725,44 @@ async function toLocations(locs: any[]) {
 
 function registerLanguageFeatures() {
   registerPython(monaco);
+  /** Ask the language server; without the network say so (once, however often Monaco asks) and answer null. */
+  let told = 0;
+  const lookup = async (what: string, path: string, w: object, quiet = false) => {
+    if (!net.down()) {
+      try {
+        return await api(path, w);
+      } catch (e) {
+        await net.probe();
+        if (!net.down()) throw e;
+      }
+    }
+    if (!quiet && Date.now() - told > 4000) {
+      told = Date.now();
+      toast(`${net.text().split(" — ")[0]}: ${what} is not available now`, true);
+    }
+    // the toast says why; Monaco's own "No definition found" would be wrong
+    if (!quiet) for (const ed of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor(), codeEditor]) setTimeout(() => ed.getContribution("editor.contrib.messageController")?.closeMessage(), 50);
+    return null;
+  };
   const where = (model: any, pos: any) =>
     model.uri.scheme === "file" ? { path: relPath(model.uri), line: pos.lineNumber, column: pos.column } : null;
   monaco.languages.registerDefinitionProvider(PYTHON, {
     provideDefinition: async (model: any, pos: any) => {
       const w = where(model, pos);
-      return w ? toLocations((await api("/api/definition", w)).locations) : null;
+      return w ? toLocations((await lookup("go to definition", "/api/definition", w))?.locations ?? []) : null;
     },
   });
   monaco.languages.registerReferenceProvider(PYTHON, {
     provideReferences: async (model: any, pos: any) => {
       const w = where(model, pos);
-      return w ? toLocations((await api("/api/references", w)).locations) : null;
+      return w ? toLocations((await lookup("the list of uses", "/api/references", w))?.locations ?? []) : null;
     },
   });
   monaco.languages.registerHoverProvider(PYTHON, {
     provideHover: async (model: any, pos: any) => {
       const w = where(model, pos);
       if (!w) return null;
-      const { text } = await api("/api/hover", w);
+      const { text } = (await lookup("", "/api/hover", w, true)) ?? { text: `${net.text().split(" — ")[0]}: signatures and docs are not available now` };
       return text ? { contents: [{ value: text }] } : null;
     },
   });
@@ -1597,21 +1779,25 @@ function registerLanguageFeatures() {
 
 // ---------- live connection ----------
 let connectedBefore = false;
+let socket: { ws: WebSocket; since: number } | null = null;
+let connectSoon = 0;
 function connect() {
-  const conn = $("#conn");
-  const ws = new WebSocket(new URL(`ws?t=${encodeURIComponent(token)}`, location.href.replace(/^http/, "ws")));
-  ws.onopen = () => {
-    conn.textContent = "live";
-    conn.className = "pill ok";
-    document.documentElement.classList.remove("offline");
-  };
+  clearTimeout(connectSoon);
+  const old = socket;
+  socket = null; // so its end is not taken for a loss
+  old?.ws.close();
+  const ws = new WebSocket(new URL(`${at(review, "/ws")}?t=${encodeURIComponent(token)}`, location.href.replace(/^http/, "ws")));
+  socket = { ws, since: Date.now() };
+  const current = () => socket?.ws === ws;
+  ws.onopen = () => current() && showLive(true);
   ws.onclose = () => {
-    conn.textContent = "reconnecting…";
-    conn.className = "pill bad";
-    document.documentElement.classList.add("offline");
-    setTimeout(connect, 1500);
+    if (!current()) return;
+    disconnect();
+    void net.probe();
+    connectSoon = window.setTimeout(connect, 1500);
   };
   ws.onmessage = async (e) => {
+    if (!current()) return;
     const m = JSON.parse(e.data);
     if (m.type === "hello") {
       // a status follows the hello while Claude is working; none means it was done meanwhile
@@ -1628,6 +1814,26 @@ function connect() {
     if (m.type === "files-changed") await refresh();
   };
 }
+function disconnect() {
+  const old = socket;
+  socket = null;
+  clearTimeout(connectSoon);
+  old?.ws.close();
+  showLive(false);
+}
+function showLive(on: boolean) {
+  $("#conn").textContent = on ? "live" : "reconnecting…";
+  $("#conn").className = `pill ${on ? "ok" : "bad"}`;
+  document.documentElement.classList.toggle("offline", !on);
+}
+/** The server answers again. A connection from before may be dead and not know it: a new one, unless one is on its way. */
+let triedAt = 0;
+function reconnect() {
+  if (socket && socket.since === triedAt && Date.now() - triedAt < 8000) return;
+  disconnect();
+  connect();
+  triedAt = socket!.since;
+}
 
 /**
  * Each connection starts with the server's build. Another build means the server was restarted on a newer
@@ -1635,7 +1841,7 @@ function connect() {
  * build after a reconnect: fetch what changed while the connection was down.
  */
 async function onHello(build: string) {
-  const again = connectedBefore;
+  const again = connectedBefore || fromCopies || net.down();
   connectedBefore = true;
   if (build && state.build && build !== state.build) {
     if (state.current) sessionStorage.setItem("geam.reopen", state.current.path);
@@ -1643,14 +1849,29 @@ async function onHello(build: string) {
     return;
   }
   if (!again) return;
-  state.threads.clear();
-  for (const t of (await api("/api/threads")).threads) state.threads.set(t.id, t);
+  const from = epoch;
+  let threads: Thread[];
+  try {
+    threads = (await ask(review, "/api/threads")).threads; // the server's, not the copy
+  } catch {
+    if (from === epoch) void net.probe(); // gone again: the next connection catches up
+    return;
+  }
+  if (from !== epoch) return;
+  state.threads = new Map(threads.map((t) => [t.id, t]));
+  keepThreads();
+  settleUnsure();
+  fromCopies = false;
+  if (filesOf !== review) return net.up(), loadReview(lastFile.get(review)); // it could not be loaded before
+  net.up(); // only now: what was sent just before the network went is known
+  renderThreads();
   renderFinish();
   await refresh();
 }
 
 async function refresh() {
-  state.files = (await api("/api/files")).files;
+  await loadFiles();
+  keepSoon();
   // files may have come or gone: ask again (the file names in threads follow; the palette uses it too)
   treeLoad = null;
   loadTree().catch(() => {});
@@ -1684,15 +1905,17 @@ async function refresh() {
 // Anything else that failed is said, never swallowed: a click that silently does nothing is the worst outcome.
 window.addEventListener("unhandledrejection", (e) => {
   if (e.reason?.name === "Canceled" || e.reason?.message === "Canceled") return e.preventDefault();
+  // without the network Monaco fails to load parts of its own (TypeScript's checks): nothing the reader asked for
+  if (net.down() && !(e.reason instanceof Unavailable)) return;
   toast(String(e.reason?.message ?? e.reason), true);
 });
 
-// ---------- start ----------
-// Monaco's AMD loader; called through window so the bundler does not treat it as CommonJS require
-(window as any)["require"](["vs/editor/editor.main"], async () => {
+/** Show the review that `review` names: from its server, or from what was kept of it. */
+async function loadReview(reopen?: string | null) {
   const info = await api("/api/info");
+  if (state.build && info.build && info.build !== state.build && !net.down()) return location.reload(); // another version's page
   state.repo = info.repo;
-  state.build = info.build ?? "";
+  state.build ||= info.build ?? "";
   state.attached = info.attached;
   $("#branch").textContent = `${info.branch} ← ${info.base.slice(0, 8)}`;
   const s = $("#session");
@@ -1700,7 +1923,254 @@ window.addEventListener("unhandledrejection", (e) => {
   s.textContent = info.transport === "socket" ? "Claude attached · socket" : info.transport === "herdr" ? "Claude attached · herdr" : info.attached ? "Claude attached" : "no Claude session";
   s.title = info.transport === "socket" ? "Questions go to the session over Claude Code's messaging socket" : info.transport === "herdr" ? "Questions are typed into the session's herdr pane" : "";
   s.className = "pill " + (info.attached ? "ok" : "bad");
+  wireReviews(info.list ?? null);
 
+  state.threads = new Map((await api("/api/threads")).threads.map((t: Thread) => [t.id, t]));
+  if (!net.down()) settleUnsure();
+  loadTree().catch((e) => toast(`Could not list the repo's files: ${e.message}`, true));
+  renderFinish();
+  await loadFiles();
+  renderFiles();
+  const first = state.files.find((f) => f.path === reopen)?.path ?? reopen ?? state.files[0]?.path;
+  if (first) await open_({ path: first }, false);
+  connect();
+  keepSoon();
+}
+
+// ---------- without the network ----------
+/** What the banner, the buttons and the boxes say, as things stand. */
+function renderNet() {
+  const why = net.why();
+  const el = $("#net");
+  el.hidden = !why;
+  el.textContent = why && net.text(why);
+  const root = document.documentElement;
+  root.classList.toggle("no-net", Boolean(why));
+  root.style.setProperty("--net", JSON.stringify(el.textContent));
+  root.style.setProperty("--net-height", `${why ? el.offsetHeight : 0}px`);
+  pauseButtons(document.body);
+  showLive(!net.down() && socket?.ws.readyState === WebSocket.OPEN); // a socket can look open long after the network went
+  $<HTMLInputElement>("#viewed").disabled = net.down();
+  renderTouchbar();
+}
+window.addEventListener("resize", () => net.why() && renderNet());
+
+const ASKS_CLAUDE = '#finish, [data-do="finish"], .geam-thread [data-act="send"], .geam-thread [data-act="fix"]';
+const NEEDS_SERVER = '.geam-thread :is([data-act="note"], [data-act="status"], [data-act="resolve-again"], [data-act="dismiss"], [data-act="delete"], [data-edit])';
+/** Buttons that cannot work now are off, with the reason; only what was turned off here is turned on again. */
+function pauseButtons(root: HTMLElement) {
+  const pause = (sel: string, off: boolean) => {
+    for (const b of root.querySelectorAll<HTMLButtonElement>(sel)) {
+      if (off && !b.disabled) {
+        b.dataset.paused = b.title;
+        b.disabled = true;
+      } else if (!off && b.dataset.paused !== undefined) {
+        b.disabled = false;
+        b.title = b.dataset.paused;
+        delete b.dataset.paused;
+      }
+      if (off) b.title = net.text();
+    }
+  };
+  pause(ASKS_CLAUDE, Boolean(net.why()));
+  pause(NEEDS_SERVER, Boolean(net.why()) && net.down());
+}
+
+let fileBase = "";
+/** the review state.files is of; null while another one is on its way */
+let filesOf: string | null = null;
+async function loadFiles() {
+  const list = await api("/api/files");
+  state.files = list.files;
+  fileBase = list.base;
+  filesOf = review;
+}
+function keepThreads() {
+  void keeper.put(review, "/api/threads", { threads: [...state.threads.values()] });
+}
+
+/** The reviews whose files are all kept, as far as they fit. */
+const keptAll = new Set<string>();
+const OTHERS = 8;
+let keepTimer = 0;
+let keeping: Promise<void> = Promise.resolve();
+let othersAt = 0;
+/** In a moment, and one at a time: fetch what is new of this review, then of the other open ones. */
+function keepSoon() {
+  clearTimeout(keepTimer);
+  keepTimer = window.setTimeout(() => (keeping = keeping.then(keepAll).catch((e) => void (e instanceof NoNet && net.probe()))), 300);
+}
+async function keepAll() {
+  const id = review;
+  if (net.down() || filesOf !== id) return;
+  const getter = (id: string) => (path: string) =>
+    ask(id, path).catch((e) => {
+      if (e instanceof TooLarge) return null;
+      throw e;
+    });
+  // Monaco loads a language's colours with its first file
+  const colours = async (files: ChangedFile[]) => {
+    for (const lang of new Set(files.map((f) => langFor(f.path)))) await monaco.editor.colorize("", lang, {});
+  };
+  const mine = state.files;
+  await keeper.files(id, { base: fileBase, files: mine }, getter(id));
+  await colours(mine);
+  keptAll.add(id);
+  if (!id || Date.now() - othersAt < 45_000) return;
+  othersAt = Date.now();
+  const list = await askReviews();
+  await keeper.only(["", id, ...list.map((r) => r.key)]);
+  for (const { key } of list.filter((r) => r.key !== id).slice(0, OTHERS)) {
+    try {
+      const [info, threads, files] = await Promise.all(["/api/info", "/api/threads", "/api/files"].map((p) => ask(key, p)));
+      if (key === review) continue; // turned to meanwhile: its own page keeps it now
+      const before = JSON.stringify(await keeper.get(key, "/api/files"));
+      await keeper.put(key, "/api/info", info);
+      await keeper.put(key, "/api/threads", threads);
+      if (before !== JSON.stringify(files)) await keeper.put(key, "/api/ls", await ask(key, "/api/ls"));
+      await keeper.files(key, files, getter(key));
+      await colours(files.files);
+      await keeper.put(key, "/api/files", files);
+      keptAll.add(key);
+    } catch (e) {
+      if (e instanceof NoNet) await net.probe(); // that review may have stopped, or the network
+      if (net.down()) return;
+    }
+  }
+}
+if (underPath) setInterval(() => document.hidden || net.down() || keepSoon(), 60_000);
+
+// ---------- on a phone: from one review to another, and the list, without loading the page again ----------
+/** The open reviews, from the server. */
+async function askReviews(): Promise<Review[]> {
+  const { reviews } = await ask("", "/reviews.json");
+  await keeper.put("", "/reviews.json", reviews);
+  return reviews;
+}
+/** …or as they were. */
+async function listReviews(): Promise<Review[]> {
+  const kept = async () => ((await keeper.get("", "/reviews.json")) ?? []) as Review[];
+  let list: Review[];
+  if (net.down()) list = await kept();
+  else {
+    const slow = new Promise<null>((r) => setTimeout(() => r(null), 4000));
+    list = (await Promise.race([askReviews(), slow]).catch(() => null)) ?? (void net.probe(), await kept());
+  }
+  return list.map((r) => ({ ...r, here: r.key === review }));
+}
+
+/** The file last in view in each review. */
+const lastFile = new Map<string, string>();
+let turning = 0;
+/** Turn the page to another review. False when it is not to be had. */
+async function turnTo(key: string): Promise<boolean> {
+  const mine = ++turning;
+  if (key === review) return true;
+  if (net.down() && !(await keeper.get(key, "/api/files"))) return false;
+  // a comment on its way: a moment for its answer (it is looked for later if there is none, see Unsure)
+  if (writing.size) await Promise.race([Promise.allSettled([...writing]), new Promise((r) => setTimeout(r, 4000))]);
+  await new Promise((r) => setTimeout(r, 0));
+  if (mine !== turning) return true;
+  leave();
+  review = key;
+  keeper.hold(key);
+  try {
+    await loadReview(lastFile.get(key));
+  } catch (e) {
+    toast(`Could not open the review: ${(e as Error).message}`, true);
+    connect(); // it may only be restarting
+    fromCopies = true;
+  }
+  return true;
+}
+/** Nothing of this review stays on the page. */
+function leave() {
+  epoch++;
+  asked++;
+  filesOf = null;
+  opening = Promise.resolve();
+  if (state.current) lastFile.set(review, state.current.path);
+  disconnect();
+  connectedBefore = fromCopies = false;
+  const editors = [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor(), codeEditor];
+  for (const ed of editors) {
+    for (const key of [...zoneMap(ed).keys()]) removeZone(ed, key);
+    decorations.get(ed)?.clear();
+    wholeDecos.get(ed)?.clear();
+    markSince(ed);
+  }
+  diffEditor.setModel(null);
+  codeEditor.setModel(null);
+  for (const m of monaco.editor.getModels()) if (["file", "geam-base"].includes(m.uri.scheme)) m.dispose();
+  Object.assign(state, { repo: "", files: [], threads: new Map(), current: null, history: [], forward: [], collapsed: new Set(), filter: "", repoFiles: null, tree: null, sendErrors: new Map(), status: null });
+  treeLoad = null;
+  treeVersion++;
+  fixOpen.clear();
+  stale.clear();
+  tcurrent = lastTouched = lastEditor = fingerDraft = null;
+  $<HTMLInputElement>("#filter").value = "";
+  $("#search .results").innerHTML = "";
+  $("#filename").textContent = $("#filestat").textContent = "";
+  showSearch(false);
+  hideSelButton();
+  renderFiles();
+  renderFinish();
+}
+
+/** The list as a page of its own, where Back leads from a review. */
+function showHome(on: boolean) {
+  $("#home").hidden = !on;
+  if (!on) return;
+  showDrawer(false);
+  (document.activeElement as HTMLElement | null)?.blur();
+  void drawHome();
+}
+async function drawHome() {
+  const reviews = await listReviews();
+  const rows = reviews.map((r) => reviewRow({ ...r, here: false }, `/r/${r.key}/`)).join("");
+  const body = rows ? `<ul>${rows}</ul>` : "<p>No review is open. Ask Claude to open one: this page shows it by itself.</p>";
+  const el = $("#home main");
+  if (el.dataset.drawn !== body) el.innerHTML = el.dataset.drawn = body;
+}
+/** Go to a review from a list; `replace` when a review, not the list, is what Back would lead to. */
+async function goReview(key: string, replace = false) {
+  if (key !== review && net.down() && !(await keeper.get(key, "/api/files"))) return toast(`${net.text().split(" — ")[0]}, and that review was not kept on this device`, true);
+  history[replace ? "replaceState" : "pushState"]({ geam: true }, "", `/r/${key}/`);
+  showHome(false);
+  showDrawer(false);
+  await turnTo(key);
+}
+/** A tap on a row of either list. */
+function wireRows(el: HTMLElement, replace: boolean) {
+  el.addEventListener("click", (e) => {
+    const key = /^\/r\/(\w+)\/$/.exec((e.target as HTMLElement).closest?.("a")?.getAttribute("href") ?? "")?.[1];
+    if (!key || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    showReviews(false);
+    void goReview(key, replace);
+  });
+}
+function wireHome() {
+  // the list goes in the history before the review, as part of this page: Back needs no network
+  if (!history.state?.geam) {
+    const here = location.href;
+    history.replaceState({ geam: true }, "", "/");
+    history.pushState({ geam: true }, "", here);
+  }
+  window.addEventListener("popstate", async () => {
+    const key = /^\/r\/([0-9a-f]+)\//.exec(location.pathname)?.[1];
+    if (key && (await turnTo(key))) return showHome(false);
+    if (key) history.replaceState({ geam: true }, "", "/");
+    showHome(true);
+  });
+  wireRows($("#home"), false);
+  wireRows($("#reviews"), true);
+  setInterval(() => $("#home").hidden || document.hidden || void drawHome(), 15_000);
+}
+
+// ---------- start ----------
+// Monaco's AMD loader; called through window so the bundler does not treat it as CommonJS require
+(window as any)["require"](["vs/editor/editor.main"], async () => {
   registerLanguageFeatures();
   const host = $("#editor");
   for (const h of [diffHost, codeHost]) {
@@ -1774,19 +2244,18 @@ window.addEventListener("unhandledrejection", (e) => {
   sel.onchange = () => setTheme(sel.value);
   setTheme(theme);
   $("#help-btn").onclick = () => showHelp(true);
-  wireReviews(info.list ?? null);
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && !$("#help").hidden) return showHelp(false);
     if (e.key === "Escape" && !$("#reviews").hidden) return showReviews(false);
-    if (typing(e) || $("#palette").style.display === "block") return;
+    if (typing(e) || $("#palette").style.display === "block" || !$("#home").hidden) return;
     const k = e.key;
     if (k === "?") showHelp(true);
     else if ((k === "n" || k === "p") && state.current?.kind === "diff") diffEditor.goToDiff(k === "n" ? "next" : "previous");
     else if (k === "c") commentOnSelection();
     else if (k === "t" || k === "T") stepThread(k === "t" ? 1 : -1);
     else if (k === "z") toggleFoldAll();
-    else if (k === "r" && listAt) showReviews($("#reviews").hidden);
+    else if (k === "r" && hasList) showReviews($("#reviews").hidden);
     else if (k === "]") stepFile(1);
     else if (k === "[") stepFile(-1);
     else return;
@@ -1851,18 +2320,16 @@ window.addEventListener("unhandledrejection", (e) => {
     if (e.altKey && e.key === "ArrowRight") forward();
   });
 
-  for (const t of (await api("/api/threads")).threads) state.threads.set(t.id, t);
-  loadTree().catch((e) => toast(`Could not list the repo's files: ${e.message}`, true));
   $("#finish").onclick = finishReview;
-  renderFinish();
-  state.files = (await api("/api/files")).files;
-  renderFiles();
+  if (underPath) wireHome();
+  net.tell();
   // after a reload for a newer build, the file that was in view; otherwise the first one
   const reopen = sessionStorage.getItem("geam.reopen");
   sessionStorage.removeItem("geam.reopen");
-  if (reopen || state.files[0]) await open_({ path: reopen ?? state.files[0].path }, false);
-  connect();
+  await loadReview(reopen);
+  // a browser fetches a font when it first draws with it: the + and − beside a diff's lines, bold text
+  for (const f of ["16px codicon", "700 16px 'JetBrains Mono'", "400 16px Inter", "500 16px Inter", "600 16px Inter"]) document.fonts.load(f).catch(() => {});
   // the bundled fonts arrive after Monaco measured its text; measure again so the cursor lines up
   document.fonts.ready.then(() => monaco.editor.remeasureFonts());
-  (window as any).geam = { lang: langFor, showThread, state, diffEditor: () => diffEditor, codeEditor: () => codeEditor, open: open_ };
+  (window as any).geam = { lang: langFor, showThread, state, diffEditor: () => diffEditor, codeEditor: () => codeEditor, open: open_, kept: () => [...keptAll], net };
 });

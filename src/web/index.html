@@ -32,6 +32,7 @@
     <span id="conn" class="pill"></span>
     <button id="help-btn" title="Controls (?)">?</button>
   </header>
+  <div id="net" role="status" hidden></div>
   <div id="main">
     <aside id="side">
       <div id="sidehead"><input id="filter" placeholder="Filter files" spellcheck="false" /><span id="viewcount"></span><button id="search-btn" title="Search the repo">Search</button></div>
@@ -57,6 +58,7 @@
     <button data-do="viewed" aria-pressed="false">Viewed</button>
     <button data-do="finish">Finish review</button>
   </nav>
+  <div id="home" hidden><h1>geam</h1><main></main></div>
   <div id="reviews" role="dialog" aria-label="The open reviews" hidden></div>
   <div id="help" hidden></div>
   <script src="/vs/loader.js"></script>
