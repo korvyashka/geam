@@ -11,6 +11,9 @@ export const NO_NET = "No internet — Claude is not available now";
 const prompts = () => readFileSync("/work/prompts.jsonl", { encoding: "utf8", flag: "a+" });
 
 export async function clean(request: APIRequestContext) {
+  // window.spec leaves the second review as another build: turning to it would load that build's page
+  const [a, b] = await Promise.all([A, B].map(async (r) => (await (await request.get(`${r.at}/api/info`, r)).json()).build));
+  if (a !== b) await request.get(`http://127.0.0.1:${base + 2}/restart?downMs=100&build=${a}`);
   for (const r of [A, B])
     for (const t of (await (await request.get(`${r.at}/api/threads`, r)).json()).threads) await request.post(`${r.at}/api/threads/${t.id}/delete`, { headers: r.headers, data: {} });
 }

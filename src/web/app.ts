@@ -2023,7 +2023,10 @@ window.addEventListener("unhandledrejection", (e) => {
 /** Show the review that `review` names: from its server, or from what was kept of it. */
 async function loadReview(reopen?: string | null) {
   const info = await api("/api/info");
-  if (state.build && info.build && info.build !== state.build && !net.down()) return location.reload(); // another version's page
+  if (state.build && info.build && info.build !== state.build && !net.down()) {
+    if (reopen) sessionStorage.setItem("geam.reopen", reopen);
+    return location.reload(); // another version's page
+  }
   state.repo = info.repo;
   state.build ||= info.build ?? "";
   state.attached = info.attached;
@@ -2172,8 +2175,11 @@ async function listReviews(): Promise<Review[]> {
   return list.map((r) => ({ ...r, here: r.key === review }));
 }
 
-/** The file last in view in each review. */
-const lastFile = new Map<string, string>();
+/** The file last in view in each review; kept over the load of another version's page. */
+const lastFile = {
+  get: (key: string) => sessionStorage.getItem(`geam.lastFile:${key}`),
+  set: (key: string, path: string) => sessionStorage.setItem(`geam.lastFile:${key}`, path),
+};
 let turning = 0;
 /** Turn the page to another review. False when it is not to be had. */
 async function turnTo(key: string): Promise<boolean> {
