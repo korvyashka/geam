@@ -98,6 +98,9 @@ Press <kbd>?</kbd> in the page for the full list.
 | <kbd>Ctrl+=</kbd> / <kbd>Ctrl+−</kbd> | bigger / smaller text |
 | <kbd>Esc</kbd> | close a new comment |
 
+On a small screen (a phone) there is one column and a bar of buttons instead: tap a line number to comment, tap
+another for a range, press a name for a moment to go to its definition; ☰ has the files and the search.
+
 ## How answers reach Claude
 
 - **The messaging socket (default).** Claude Code gives each session a local socket. `geam start` passes it to

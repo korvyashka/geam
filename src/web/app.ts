@@ -4,6 +4,7 @@ import { fuzzy, rankInFolders } from "./fuzzy";
 import { fileIndex as treeIndex, type FileIndex } from "./filelinks";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
+import { wireTouch } from "./touch";
 import { statusLine, type Status } from "../server/status";
 
 declare const monaco: any;
@@ -148,6 +149,7 @@ function renderFiles() {
   const cur = state.files.find((f) => f.path === state.current?.path);
   $("#viewed-box").style.display = cur ? "" : "none";
   $<HTMLInputElement>("#viewed").checked = Boolean(cur?.viewed);
+  renderTouchbar();
 }
 
 /** Tick Viewed: remember it, then move on to the next file not yet viewed, as GitHub folds the file away. */
@@ -331,6 +333,7 @@ async function open_(nav: Nav, push = true) {
 
 async function show(nav: Nav, push: boolean) {
   hideSelButton();
+  if (push) showDrawer(false);
   if (push && state.current) {
     state.history.push(here()!);
     state.forward = [];
@@ -418,11 +421,14 @@ const HELP: [string, [string, string][]][] = [
   ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Close a new comment", "Esc"]]],
   ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["These controls", "?"]]],
 ];
+/** On a phone these come first. */
+const TOUCH: (typeof HELP)[number] = ["By touch", [["Comment on a line", "~tap its number"], ["On several lines", "~then tap the last one's number"], ["Go to definition, comment on a name", "~press it for a moment"], ["Files, search, theme, text size", "~☰"], ["Show hidden lines", "~tap their row"], ["Fold / unfold a comment", "~tap its header"]]];
 function showHelp(on: boolean) {
   const el = $("#help");
-  if (!el.dataset.built) {
-    el.dataset.built = "1";
-    el.innerHTML = `<div class="card"><h2>Controls</h2><div class="cols">${HELP.map(
+  const built = phone ? "phone" : "wide";
+  if (el.dataset.built !== built) {
+    el.dataset.built = built;
+    el.innerHTML = `<div class="card"><h2>Controls</h2><div class="cols">${(phone ? [TOUCH, ...HELP] : HELP).map(
       ([group, rows]) =>
         `<h3>${group}</h3>` +
         rows
@@ -434,7 +440,7 @@ function showHelp(on: boolean) {
             return `<div class="row"><span>${what}</span><span>${how}</span></div>`;
           })
           .join(""),
-    ).join("")}</div><div class="foot">Esc or a click outside closes this.</div></div>`;
+    ).join("")}</div><div class="foot">${phone ? "A tap outside closes this." : "Esc or a click outside closes this."}</div></div>`;
     el.onclick = (e) => {
       if (e.target === el) showHelp(false);
     };
@@ -456,12 +462,108 @@ function stepFile(dir: 1 | -1) {
   if (next) open_({ path: next.path });
 }
 
-// ---------- font size (A−/A+, Ctrl+−/Ctrl+=), remembered in this browser ----------
-let fontSize = Number(localStorage.getItem("geam.fontSize")) || 15;
+// ---------- a phone: one column, the file list in a drawer, buttons at the bottom (style.css, html.phone) ----------
+const smallScreen = matchMedia("(max-width: 700px), (max-width: 1000px) and (max-height: 500px)");
+let phone = smallScreen.matches;
+/** What the editors do otherwise on a phone; the second list is what they do on a wide window. */
+const PHONE_CODE = { glyphMargin: false, lineNumbersMinChars: 3, lineDecorationsWidth: 12, wordWrap: "on", stickyScroll: { enabled: false }, scrollbar: { verticalScrollbarSize: 6, horizontalScrollbarSize: 6 }, contextmenu: false, folding: false, domReadOnly: true };
+const WIDE_CODE = { glyphMargin: true, lineNumbersMinChars: 5, lineDecorationsWidth: 10, wordWrap: "off", stickyScroll: { enabled: true }, scrollbar: { verticalScrollbarSize: 14, horizontalScrollbarSize: 12 }, contextmenu: true, folding: true, domReadOnly: false };
+
+function showDrawer(on: boolean) {
+  document.documentElement.classList.toggle("drawer", on);
+  if (!on && $("#side").contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+}
+/** The page's parts for the screen it is on; the top bar is the head of the drawer on a phone. */
+function layPage() {
+  document.documentElement.classList.toggle("phone", phone);
+  showDrawer(false);
+  if (phone) $("#side").prepend($("#top"));
+  else document.body.prepend($("#top"));
+}
+layPage();
+function layEditors() {
+  const split = $<HTMLInputElement>("#split").checked;
+  const how = phone ? PHONE_CODE : WIDE_CODE;
+  codeEditor.updateOptions(how);
+  diffEditor.updateOptions({ ...how, renderSideBySide: split && !phone, renderOverviewRuler: !phone, diffWordWrap: phone ? "on" : "inherit" });
+}
+smallScreen.addEventListener("change", () => {
+  phone = smallScreen.matches;
+  layPage();
+  fontSize = savedFont();
+  if (!codeEditor) return;
+  layEditors();
+  applyFont();
+  renderThreads();
+});
+
+/** The bottom bar's own buttons, as they stand. */
+function renderTouchbar() {
+  const button = (name: string) => $<HTMLButtonElement>(`#touchbar [data-do="${name}"]`);
+  const cur = state.files.find((f) => f.path === state.current?.path);
+  for (const b of ["change-prev", "change-next"]) button(b).disabled = state.current?.kind !== "diff"; // a new file is one change
+  button("viewed").disabled = !cur;
+  button("viewed").setAttribute("aria-pressed", String(Boolean(cur?.viewed)));
+}
+function wireTouchbar() {
+  const does: Record<string, () => void> = {
+    "change-prev": () => diffEditor.goToDiff("previous"),
+    "change-next": () => diffEditor.goToDiff("next"),
+    "file-prev": () => stepFile(-1),
+    "file-next": () => stepFile(1),
+    "thread-prev": () => stepThread(-1),
+    "thread-next": () => stepThread(1),
+    viewed: () => setViewed(!state.files.find((f) => f.path === state.current?.path)?.viewed),
+    finish: finishReview,
+  };
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#touchbar button")) b.onclick = does[b.dataset.do!];
+  $("#files-btn").onclick = () => showDrawer(true);
+  $("#scrim").onclick = () => showDrawer(false);
+  $("#search-btn").onclick = () => showSearch(true);
+}
+
+/**
+ * The on-screen keyboard covers the page's lower half and leaves the page as tall as it was (iOS): the page takes
+ * the part still seen instead, and the box being typed in is scrolled into it.
+ */
+function fitKeyboard() {
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  if (!vv || !phone || vv.scale > 1.05) return; // zoomed in by the reader: leave it
+  const keyboard = root.clientHeight - vv.height > 120 && (typingBox() || $("#side").contains(document.activeElement));
+  root.classList.toggle("typing", Boolean(keyboard));
+  if (keyboard) {
+    root.style.setProperty("--seen", `${vv.height}px`);
+    root.style.setProperty("--seen-top", `${vv.offsetTop}px`);
+  } else for (const p of ["--seen", "--seen-top"]) root.style.removeProperty(p);
+  requestAnimationFrame(showTyping);
+  setTimeout(showTyping, 150); // once the editor has its new height
+}
+const typingBox = () => (document.activeElement as HTMLElement | null)?.closest?.<HTMLTextAreaElement>(".geam-thread textarea") ?? null;
+/** The box being typed in, with its buttons when they fit, on screen above the keyboard. */
+function showTyping() {
+  const ta = typingBox();
+  const editor = ta && editorsInView().find((v) => v.editor.getDomNode().contains(ta))?.editor;
+  if (!editor || !document.documentElement.classList.contains("typing")) return;
+  const view = editor.getDomNode().getBoundingClientRect();
+  const box = ta.getBoundingClientRect();
+  const end = (ta.parentElement ?? ta).getBoundingClientRect().bottom;
+  let dy = Math.max(0, end + 6 - view.bottom);
+  if (box.top - dy < view.top + 6) dy = box.top - view.top - 6;
+  if (Math.abs(dy) >= 1) scrollEditor(editor, editor.getScrollTop() + dy);
+}
+window.visualViewport?.addEventListener("resize", fitKeyboard);
+window.visualViewport?.addEventListener("scroll", fitKeyboard);
+for (const ev of ["focusin", "focusout"]) document.addEventListener(ev, () => phone && setTimeout(fitKeyboard, 0));
+
+// ---------- font size (A−/A+, Ctrl+−/Ctrl+=), remembered in this browser, a phone's apart ----------
+const fontKey = () => (phone ? "geam.fontSize.phone" : "geam.fontSize");
+const savedFont = () => Number(localStorage.getItem(fontKey())) || (phone ? 13 : 15);
+let fontSize = savedFont();
 function applyFont() {
   fontSize = Math.min(28, Math.max(10, fontSize));
-  localStorage.setItem("geam.fontSize", String(fontSize));
-  document.documentElement.style.setProperty("--ui", `${fontSize}px`);
+  localStorage.setItem(fontKey(), String(fontSize));
+  document.documentElement.style.setProperty("--ui", `${phone ? fontSize + 2 : fontSize}px`);
   for (const ed of [diffEditor, codeEditor]) ed?.updateOptions({ fontSize });
 }
 
@@ -544,6 +646,32 @@ function editorsInView(): { editor: any; side: Side }[] {
   ];
 }
 
+/**
+ * On a phone the diff is one column, and Monaco keeps of the old side only its line numbers: comments on that
+ * side go under the matching line of the new one.
+ */
+const oneColumn = () => phone && state.current?.kind === "diff";
+/** The editor a side's comments are drawn in. */
+function boxEditor(side: Side) {
+  if (oneColumn()) return diffEditor.getModifiedEditor();
+  const views = editorsInView();
+  return (views.find((v) => v.side === side) ?? views[0])?.editor;
+}
+/** The line a box goes under in boxEditor(side): its own, or for the old side in one column, where that line went. */
+function boxLine(side: Side, line: number): number {
+  if (side === "new" || !oneColumn()) return line;
+  let moved = 0;
+  for (const c of diffEditor.getLineChanges() ?? []) {
+    // an end of 0: nothing on that side, and the start is the line before
+    const gone = c.originalEndLineNumber ? c.originalEndLineNumber - c.originalStartLineNumber + 1 : 0;
+    const came = c.modifiedEndLineNumber ? c.modifiedEndLineNumber - c.modifiedStartLineNumber + 1 : 0;
+    if (line < c.originalStartLineNumber + (gone ? 0 : 1)) break;
+    if (gone && line <= c.originalEndLineNumber) return came ? c.modifiedEndLineNumber : c.modifiedStartLineNumber;
+    moved += came - gone;
+  }
+  return line + moved;
+}
+
 function zoneMap(editor: any) {
   let m = zones.get(editor);
   if (!m) zones.set(editor, (m = new Map()));
@@ -562,12 +690,14 @@ let lastTouched: string | null = null;
 
 /** Where a box starts and ends in its editor's scroll, from Monaco's layout (its element moves only at the next draw). */
 function zoneSpan(editor: any, e: ZoneEntry) {
+  const all = editor.getWhitespaces();
+  const i = all.findIndex((w: any) => w.id === e.zoneId);
+  if (i < 0) return null;
   let top = editor.getBottomForLineNumber(e.zone.afterLineNumber);
-  for (const w of editor.getWhitespaces()) {
-    if (w.id === e.zoneId) return { top, bottom: top + w.height };
-    if (w.afterLineNumber === e.zone.afterLineNumber) top += w.height;
-  }
-  return null;
+  // the ones above it under the same line. Lines are compared with each other only: these count as drawn (a wrapped
+  // line is several, a hidden one none), the zone's own as in the file
+  for (const w of all.slice(0, i)) if (w.afterLineNumber === all[i].afterLineNumber) top += w.height;
+  return { top, bottom: top + all[i].height };
 }
 
 /**
@@ -634,14 +764,16 @@ function holdView(editor: any, change: () => void) {
   scrollEditor(editor, top);
 }
 
-function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, draft = false) {
+function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, draft = false, last = false) {
   const map = zoneMap(editor);
   const wrap = document.createElement("div");
   wrap.className = "geam-thread-zone";
   wrap.append(dom);
   stopKeys(wrap);
+  // as iOS does by itself: a tap on Send leaves the caret in the box, and the keyboard up
+  wrap.addEventListener("mousedown", (e) => phone && (e.target as Element).closest("button") && e.preventDefault());
   for (const ev of ["focusin", "mousedown"]) wrap.addEventListener(ev, () => (lastTouched = key));
-  const zone = { afterLineNumber: afterLine, heightInPx: 120, domNode: wrap, suppressMouseDown: false };
+  const zone = { afterLineNumber: afterLine, heightInPx: 120, domNode: wrap, suppressMouseDown: false, ...(last && { ordinal: 20000 }) }; // last: below the deleted code
   let zoneId = "";
   editor.changeViewZones((acc: any) => (zoneId = acc.addZone(zone)));
   const entry: ZoneEntry = { zoneId, zone, dom: wrap, key, draft };
@@ -658,7 +790,7 @@ function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, 
   // stays put when the code scrolls sideways (as GitHub's comments do).
   const place = () => {
     const li = editor.getLayoutInfo();
-    dom.style.width = `${Math.max(240, Math.min(900, li.contentWidth - li.verticalScrollbarWidth - 16))}px`;
+    dom.style.width = `${Math.max(240, Math.min(900, li.contentWidth - li.verticalScrollbarWidth - (phone ? 2 : 16)))}px`;
     dom.style.transform = `translateX(${editor.getScrollLeft()}px)`;
   };
   place();
@@ -831,7 +963,7 @@ function threadDom(t: Thread): HTMLElement {
     "geam-thread" + (t.status === "resolved" ? " resolved" : "") + (t.id === tcurrent ? " current" : "") + (isFolded(t) ? " folded" : "");
   el.dataset.thread = t.id;
   el.style.position = "relative";
-  const where = t.line === t.endLine ? `line ${t.line}` : `lines ${t.line}–${t.endLine}`;
+  const where = (t.line === t.endLine ? `line ${t.line}` : `lines ${t.line}–${t.endLine}`) + (t.side === "old" && oneColumn() ? " (old side)" : "");
   const last = t.messages[t.messages.length - 1];
   const err = state.sendErrors.get(t.id);
   const marked = t.status === "resolved" && Boolean(t.changedSinceResolved);
@@ -864,7 +996,7 @@ function threadDom(t: Thread): HTMLElement {
             : ""
       }
       <div class="reply">
-        <textarea placeholder="Reply or ask a follow-up… (Ctrl+Enter sends to Claude)"></textarea>
+        <textarea placeholder="Reply or ask a follow-up…${phone ? "" : " (Ctrl+Enter sends to Claude)"}"></textarea>
         <div class="actions">
           <button data-act="delete" class="quiet">Delete</button>
           <span class="spacer"></span>
@@ -945,9 +1077,9 @@ function draftDom(editor: any, side: Side, path: string, line: number, endLine: 
   const where = line === endLine ? `line ${line}` : `lines ${line}–${endLine}`;
   el.innerHTML = `
     <div class="box">
-      <div class="head"><span class="id">New</span><span>${where}${side === "old" ? " (old side)" : ""}</span></div>
+      <div class="head"><span class="id">New</span><span>${where}${side === "old" ? " (old side)" : ""}</span><span class="hint">Tap another number for a range</span></div>
       <div class="reply">
-        <textarea placeholder="Comment or ask Claude about this code… (Ctrl+Enter sends to Claude)"></textarea>
+        <textarea placeholder="Comment or ask Claude about this code…${phone ? "" : " (Ctrl+Enter sends to Claude)"}"></textarea>
         <div class="actions">
           <button data-act="cancel">Cancel</button>
           <span class="spacer"></span>
@@ -987,11 +1119,26 @@ function draftDom(editor: any, side: Side, path: string, line: number, endLine: 
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) post(true);
     if (e.key === "Escape") close();
   });
-  setTimeout(() => ta.focus(), 0);
+  if (!phone && fingerDraft?.key !== newKey(d)) setTimeout(() => ta.focus(), 0);
   return el;
 }
 
-function openDraft(editor: any, side: Side, line: number, endLine: number) {
+/** The comment last opened by a tap on a line number, until something is typed in it: a second tap makes it a range. */
+let fingerDraft: { key: string; path: string; side: Side; line: number } | null = null;
+/** No caret in it yet: the keyboard would come up over the lines still to be tapped. */
+function tapNumber(side: Side, line: number) {
+  const path = state.current?.path;
+  if (!path) return;
+  const from = fingerDraft;
+  const again = from && from.path === path && from.side === side && !draftTexts.get()[from.key] && newDrafts.get().some((d) => newKey(d) === from.key);
+  const start = again ? from.line : line;
+  if (again) newDrafts.set(newDrafts.get().filter((d) => newKey(d) !== from.key));
+  const [a, b] = [Math.min(start, line), Math.max(start, line)];
+  fingerDraft = { key: newKey({ path, side, line: a, endLine: b }), path, side, line: start };
+  openDraft(boxEditor(side), side, a, b, false);
+}
+
+function openDraft(editor: any, side: Side, line: number, endLine: number, focus = true) {
   if (!state.current) return;
   const d: NewDraft = { path: state.current.path, side, line, endLine };
   if (!newDrafts.get().some((x) => newKey(x) === newKey(d))) newDrafts.set([...newDrafts.get(), d]);
@@ -1003,7 +1150,7 @@ function openDraft(editor: any, side: Side, line: number, endLine: number) {
   setTimeout(reveal, 150);
   setTimeout(() => {
     reveal();
-    (document.querySelector(`textarea[data-draft="${CSS.escape(newKey(d))}"]`) as HTMLElement | null)?.focus();
+    if (focus) (document.querySelector(`textarea[data-draft="${CSS.escape(newKey(d))}"]`) as HTMLElement | null)?.focus();
   }, 350);
 }
 
@@ -1027,29 +1174,62 @@ function commentOnSelection(editor: any = lastEditor) {
 }
 function hideSelButton() {
   $("#sel-comment").style.display = "none";
+  $("#sel-def").style.display = "none";
+}
+/** A long press: the name under the finger is selected, with its definition and a comment on offer. */
+function holdOnCode(editor: any, x: number, y: number) {
+  const at = editor.getTargetAtClientPoint(x, y)?.position;
+  const model = editor.getModel();
+  if (!at || !model) return;
+  const word = model.getWordAtPosition(at);
+  lastEditor = editor;
+  editor.setSelection(
+    word
+      ? new monaco.Range(at.lineNumber, word.startColumn, at.lineNumber, word.endColumn)
+      : new monaco.Range(at.lineNumber, 1, at.lineNumber, model.getLineMaxColumn(at.lineNumber)),
+  );
+  if (!word || model.getLanguageId() !== PYTHON || model.uri.scheme !== "file") return;
+  const def = $("#sel-def");
+  def.style.display = "block";
+  def.onmousedown = (e) => {
+    e.preventDefault();
+    hideSelButton();
+    editor.focus();
+    editor.trigger("geam", "editor.action.revealDefinition"); // a command of the editor with the focus
+  };
+  placeSelButton(editor);
 }
 /** Show the Comment button at the end of a selection, while there is one. */
+function placeSelButton(editor: any) {
+  const sel = editor.getSelection();
+  const btn = $("#sel-comment");
+  if (!sel || sel.isEmpty() || lastEditor !== editor) return hideSelButton();
+  lastEditor = editor;
+  const pos = editor.getScrolledVisiblePosition({ lineNumber: sel.endLineNumber, column: sel.endColumn });
+  if (!pos) return hideSelButton();
+  const ed = editor.getDomNode().getBoundingClientRect();
+  const view = $("#view").getBoundingClientRect();
+  const def = $("#sel-def");
+  const both = def.style.display !== "none";
+  const top = ed.top + pos.top + pos.height + 4 - view.top;
+  btn.style.left = `${Math.max(phone ? 4 : -Infinity, Math.min(ed.right - (both ? 290 : 120), ed.left + pos.left + 8) - view.left)}px`;
+  btn.style.top = `${phone ? Math.min(top, view.height - 48) : top}px`;
+  btn.style.display = "flex";
+  if (both) {
+    def.style.left = `${btn.offsetLeft + btn.offsetWidth + 6}px`;
+    def.style.top = btn.style.top;
+  }
+  btn.onmousedown = (e) => {
+    e.preventDefault(); // keep the selection
+    commentOnSelection(editor);
+  };
+}
 function wireSelection(editor: any) {
   editor.onDidFocusEditorText(() => (lastEditor = editor));
-  const place = () => {
-    const sel = editor.getSelection();
-    const btn = $("#sel-comment");
-    if (!sel || sel.isEmpty() || lastEditor !== editor) return hideSelButton();
-    lastEditor = editor;
-    const pos = editor.getScrolledVisiblePosition({ lineNumber: sel.endLineNumber, column: sel.endColumn });
-    if (!pos) return hideSelButton();
-    const ed = editor.getDomNode().getBoundingClientRect();
-    const view = $("#view").getBoundingClientRect();
-    btn.style.left = `${Math.min(ed.right - 120, ed.left + pos.left + 8) - view.left}px`;
-    btn.style.top = `${ed.top + pos.top + pos.height + 4 - view.top}px`;
-    btn.style.display = "flex";
-    btn.onmousedown = (e) => {
-      e.preventDefault(); // keep the selection
-      commentOnSelection(editor);
-    };
-  };
+  const place = () => placeSelButton(editor);
   editor.onDidChangeCursorSelection((e: any) => {
     if (e.source !== "api" || editor.hasTextFocus()) lastEditor = editor; // a selection you made
+    $("#sel-def").style.display = "none"; // it was for the name held before
     place();
   });
   // scrolling moves the button along, but never brings it back once it was put away
@@ -1059,7 +1239,7 @@ function wireSelection(editor: any) {
 // a click outside the code (file list, a thread box…) puts the button away
 document.addEventListener("mousedown", (e) => {
   const t = e.target as HTMLElement;
-  if (!t.closest?.("#sel-comment") && (!t.closest?.(".monaco-editor") || t.closest?.(".geam-thread"))) hideSelButton();
+  if (!t.closest?.("#sel-comment, #sel-def") && (!t.closest?.(".monaco-editor") || t.closest?.(".geam-thread"))) hideSelButton();
 }, true);
 
 /** Redraw every thread and open draft of the file in view; the text being typed keeps its place and focus. */
@@ -1076,9 +1256,12 @@ function restoreFocus(f: Focus) {
     const a = document.activeElement;
     if (a && a !== document.body && !(a as HTMLElement).dataset?.draft) return;
     const ta = document.querySelector(`textarea[data-draft="${CSS.escape(f.key)}"]`) as HTMLTextAreaElement | null;
-    if (!ta || a === ta) return;
-    ta.focus({ preventScroll: true });
-    ta.setSelectionRange(f.at, f.at);
+    if (!ta) return;
+    if (a !== ta) {
+      ta.focus({ preventScroll: true });
+      ta.setSelectionRange(f.at, f.at);
+    }
+    if (phone) showTyping(); // above the keyboard, whatever the thread grew by
   };
   go();
   requestAnimationFrame(go);
@@ -1116,6 +1299,8 @@ function threadOrder(): Thread[] {
 function renderTnav() {
   const n = threadOrder().length;
   $("#tnav-mode").textContent = `${n} ${tmode}`;
+  $("#touch-threads").textContent = `${n} ${tmode}`;
+  for (const b of ["thread-prev", "thread-next"]) $<HTMLButtonElement>(`#touchbar [data-do="${b}"]`).disabled = n === 0;
   $("#tnav-mode").title = tmode === "open" ? "Walking the open comments: click to walk all of them" : "Walking all comments: click to walk only the open ones";
   for (const b of ["#tnav-prev", "#tnav-next"]) ($(b) as HTMLButtonElement).disabled = n === 0;
 }
@@ -1139,11 +1324,10 @@ async function stepThread(dir: 1 | -1) {
   if (state.current?.path !== t.path) await open_({ path: t.path });
   for (const el of document.querySelectorAll(".geam-thread.current")) el.classList.remove("current");
   for (const el of document.querySelectorAll(`.geam-thread[data-thread="${t.id}"]`)) el.classList.add("current");
-  const views = editorsInView();
-  const ed = (views.find((v) => v.side === t.side) ?? views[0])?.editor;
+  const ed = boxEditor(t.side);
   if (!ed) return;
   lastEditor = ed;
-  ed.setPosition({ lineNumber: t.endLine, column: 1 });
+  ed.setPosition({ lineNumber: boxLine(t.side, t.endLine), column: 1 });
   revealZone(ed, t.id);
   setTimeout(() => revealZone(ed, t.id), 150); // once the box has its real height
 }
@@ -1151,8 +1335,7 @@ async function stepThread(dir: 1 | -1) {
 /** Scroll the file in view to a comment's box. */
 function showThread(id: string) {
   const t = state.threads.get(id);
-  const views = editorsInView();
-  const ed = t && (views.find((v) => v.side === t.side) ?? views[0])?.editor;
+  const ed = t && boxEditor(t.side);
   if (!ed) return;
   revealZone(ed, t.id);
   setTimeout(() => revealZone(ed, t.id), 150); // once the boxes have their real height
@@ -1166,9 +1349,10 @@ function rebuild(id: string) {
 }
 
 function renderThreads(focused: Focus = draftFocus()) {
-  for (const { editor, side } of editorsInView()) {
-    const want = [...state.threads.values()].filter((t) => t.path === state.current!.path && t.side === side);
-    const drafts = newDrafts.get().filter((d) => d.path === state.current!.path && d.side === side);
+  for (const { editor } of editorsInView()) {
+    const here = (x: { path: string; side: Side }) => x.path === state.current!.path && boxEditor(x.side) === editor && (oneColumn() || sideOf(editor) === x.side);
+    const want = [...state.threads.values()].filter(here);
+    const drafts = newDrafts.get().filter(here);
     const map = zoneMap(editor);
     const model = editor.getModel();
     // A box whose comment did not change is kept as it is: rebuilding it would drop a click in progress,
@@ -1176,29 +1360,32 @@ function renderThreads(focused: Focus = draftFocus()) {
     const sigs = new Map<string, string>();
     want.forEach(unfoldOnChange);
     for (const t of want)
-      sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, t.endLine, treeVersion]));
-    for (const d of drafts) sigs.set(newKey(d), `draft:${d.endLine}`);
+      sigs.set(t.id, JSON.stringify([t, isFolded(t), t.id === tcurrent, state.sendErrors.get(t.id) ?? null, state.attached, boxLine(t.side, t.endLine), oneColumn(), treeVersion]));
+    for (const d of drafts) sigs.set(newKey(d), `draft:${boxLine(d.side, d.endLine)}`);
     holdView(editor, () => {
       for (const [key, e] of [...map.entries()]) if (sigs.get(key) !== e.sig || e.model !== model || stale.has(key)) removeZone(editor, key);
       for (const t of want) {
         if (map.has(t.id)) continue;
-        const e = addZone(editor, t.id, t.endLine, threadDom(t));
+        const e = addZone(editor, t.id, boxLine(t.side, t.endLine), threadDom(t), false, oneColumn() && t.side === "old");
         Object.assign(e, { sig: sigs.get(t.id), model });
       }
       for (const d of drafts) {
         if (map.has(newKey(d))) continue;
-        const e = addZone(editor, newKey(d), d.endLine, draftDom(editor, side, d.path, d.line, d.endLine), true);
+        const e = addZone(editor, newKey(d), boxLine(d.side, d.endLine), draftDom(editor, d.side, d.path, d.line, d.endLine), true, oneColumn() && d.side === "old");
         Object.assign(e, { sig: sigs.get(newKey(d)), model });
       }
     });
     for (const t of want) stale.delete(t.id);
-    const decos = want.flatMap((t) => [
+    // the old side's lines are not in the one column's text: nothing to light up there
+    const inText = <T extends { side: Side }>(xs: T[]) => xs.filter((x) => !oneColumn() || x.side === "new");
+    const tapped = phone ? inText(drafts).map((d) => ({ range: new monaco.Range(d.line, 1, d.endLine, 1), options: { isWholeLine: true, className: "geam-thread-lines" } })) : [];
+    const decos = inText(want).flatMap<object>((t) => [
       { range: new monaco.Range(t.line, 1, t.endLine, 1), options: { isWholeLine: true, className: "geam-thread-lines" } },
       { range: new monaco.Range(t.endLine, 1, t.endLine, 1), options: { glyphMarginClassName: "geam-thread-glyph" } },
     ]);
     const prev = decorations.get(editor);
     if (prev) prev.clear();
-    decorations.set(editor, editor.createDecorationsCollection(decos));
+    decorations.set(editor, editor.createDecorationsCollection([...decos, ...tapped]));
   }
   restoreFocus(focused);
 }
@@ -1224,6 +1411,7 @@ function renderFinish() {
   renderMascot();
   const n = [...state.threads.values()].reduce((k, t) => k + t.messages.filter((m) => m.author === "you" && m.sent === false).length, 0);
   $("#finish").textContent = n ? `Finish review (${n})` : "Finish review";
+  $('#touchbar [data-do="finish"]').textContent = $("#finish").textContent;
   $("#finish").title = n ? `Send the ${n} comment${n === 1 ? "" : "s"} not sent yet to Claude, in one message` : "Tell Claude the review is done";
 }
 
@@ -1342,10 +1530,12 @@ function connect() {
   ws.onopen = () => {
     conn.textContent = "live";
     conn.className = "pill ok";
+    document.documentElement.classList.remove("offline");
   };
   ws.onclose = () => {
     conn.textContent = "reconnecting…";
     conn.className = "pill bad";
+    document.documentElement.classList.add("offline");
     setTimeout(connect, 1500);
   };
   ws.onmessage = async (e) => {
@@ -1451,10 +1641,38 @@ window.addEventListener("unhandledrejection", (e) => {
     hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 3, revealLineCount: 20 },
   });
   codeEditor = monaco.editor.create(codeHost, common);
+  if (phone) layEditors();
+  wireTouchbar();
+  // in one column the old side's comments sit by where the diff says their lines went: known a moment later
+  diffEditor.onDidUpdateDiff(() => oneColumn() && renderThreads());
+  wireTouch(host, {
+    editorOf: (el) => editorsInView().find((v) => v.editor.getDomNode().contains(el))?.editor,
+    code(editor, x, y) {
+      const at = editor.getTargetAtClientPoint(x, y)?.position;
+      lastEditor = editor;
+      if (at) editor.setPosition(at); // and nothing selected any more
+      hideSelButton();
+      if (!typingBox()) return;
+      typingBox()!.blur(); // done typing: the keyboard goes
+    },
+    number(editor, x, y) {
+      const T = monaco.editor.MouseTargetType;
+      const at = editor.getTargetAtClientPoint(x, y);
+      if (at?.position && [T.GUTTER_GLYPH_MARGIN, T.GUTTER_LINE_NUMBERS, T.GUTTER_LINE_DECORATIONS].includes(at.type)) tapNumber(sideOf(editor), at.position.lineNumber);
+    },
+    hidden(row) {
+      // Monaco has two halves of the row, one for each side, and the button that opens it in one of them
+      const y = row.getBoundingClientRect().top;
+      const near = [...diffHost.querySelectorAll<HTMLElement>(".diff-hidden-lines a[role=button]")].sort((a, b) => Math.abs(a.getBoundingClientRect().top - y) - Math.abs(b.getBoundingClientRect().top - y));
+      near[0]?.click();
+    },
+    hold: holdOnCode,
+  });
   wireGutter(diffEditor.getOriginalEditor(), () => "old");
   wireGutter(diffEditor.getModifiedEditor(), () => "new");
   wireGutter(codeEditor, () => state.current?.side ?? "new");
   for (const ed of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor(), codeEditor]) wireSelection(ed);
+  for (const ed of [diffEditor.getModifiedEditor(), codeEditor]) ed.onDidLayoutChange(() => phone && requestAnimationFrame(showTyping));
   for (const ed of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor(), codeEditor]) {
     ed.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, back);
   }
@@ -1535,7 +1753,7 @@ window.addEventListener("unhandledrejection", (e) => {
     }
   }, true);
   $<HTMLInputElement>("#split").onchange = (e) =>
-    diffEditor.updateOptions({ renderSideBySide: (e.target as HTMLInputElement).checked });
+    diffEditor.updateOptions({ renderSideBySide: (e.target as HTMLInputElement).checked && !phone });
   window.addEventListener("keydown", (e) => {
     if (e.altKey && e.key === "ArrowLeft") back();
     if (e.altKey && e.key === "ArrowRight") forward();
