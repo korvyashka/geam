@@ -107,6 +107,10 @@ Tap one to open it. The address never changes, so put it on your home screen; it
 - `geam phone --off` ends it and forgets the paired phones. `geam stop` ends only the review.
 - The port is 47900; `GEAM_PHONE_PORT=48000` in the same file picks another. After a change there, run `geam phone`
   again. Both can also be set in the environment, which wins.
+- When the network goes, the page that is open stays readable: every changed file, the comments, the list and the other
+  open reviews. It says that Claude is not available, keeps what you type, and catches up when the network is back. Keep
+  the tab open: over plain http a browser cannot load a closed page again without the network. Very large files, and the
+  end of a very large branch, are not kept.
 - It is plain http: use an address whose network is encrypted or your own.
 - No answer after a reboot? Docker may have started before the address was there: `geam phone` (or `geam start`)
   starts it again.

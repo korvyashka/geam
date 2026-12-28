@@ -215,7 +215,11 @@ export async function startServer(o: Options) {
       return json({ repo, base, build, branch: await branchName(repo), attached: Boolean(transport), transport: transport?.kind ?? null, list: listPort() });
     if (p === "/api/files") {
       const files = await changedFiles(repo, base);
-      return json({ base, files: await Promise.all(files.map(async (f) => ({ ...f, ...viewed.state(f.path, await printOf(f)) }))) });
+      return json({ base, files: await Promise.all(files.map(async (f) => {
+        // print: so a page knows which of the files it keeps are out of date
+        const print = await printOf(f);
+        return { ...f, print, ...viewed.state(f.path, print) };
+      })) });
     }
     if (p === "/api/viewed" && req.method === "POST") {
       const path = safePath(body.path);
@@ -227,17 +231,23 @@ export async function startServer(o: Options) {
     }
     if (p === "/api/ls") return json({ files: await listFiles(repo) });
     if (p === "/api/search") return json({ results: await searchRepo(repo, url.searchParams.get("q") ?? "") });
+    // max: a page that fetches files to keep leaves the large ones
+    const max = Number(url.searchParams.get("max")) || Infinity;
+    const tooLarge = () => json({ error: "too large" }, 413);
     if (p === "/api/content") {
       const path = safePath(url.searchParams.get("path"));
       const oldPath = url.searchParams.get("oldPath") ? safePath(url.searchParams.get("oldPath")) : path;
       const now = await fileAt(repo, null, path);
+      const old = await fileAt(repo, base, oldPath);
+      if (old.length + now.length > max) return tooLarge();
       // since: the lines changed since the file was marked Viewed (none if it never was)
       const seen = viewed.seen(path);
-      return json({ old: await fileAt(repo, base, oldPath), new: now, since: seen === undefined ? [] : changedSince(seen, now) });
+      return json({ old, new: now, since: seen === undefined ? [] : changedSince(seen, now) });
     }
     if (p === "/api/file") {
       const path = safePath(url.searchParams.get("path"));
-      return json({ path, text: await fileAt(repo, null, path) });
+      const text = await fileAt(repo, null, path);
+      return text.length > max ? tooLarge() : json({ path, text });
     }
     if (p === "/api/definition") return json({ locations: await lsp.definition(safePath(body.path), body.line, body.column) });
     if (p === "/api/references") return json({ locations: await lsp.references(safePath(body.path), body.line, body.column) });

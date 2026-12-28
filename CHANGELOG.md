@@ -21,6 +21,12 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Added
 
+- geam stays readable when the network goes, on the phone above all: the changed files, diffs and threads of the
+  open reviews are kept on the device while the page is open, and you can go through them, the list and from one review
+  to another. A banner says "No internet — Claude is not available now"; sending is off meanwhile, what you type stays,
+  and the page catches up by itself once the network is back. On the phone the page switches between reviews without
+  loading again, and has the Reviews button too. A page closed while offline does not open again until the
+  network is back.
 - **Reviews** in the top bar (`r`): the open reviews, with repo, branch and open comments, this window's marked and those
   where Claude answered standing out. A click switches the window to that review. `geam list` opens the same list
   as a page, and so does `geam open` where no review runs. The list on the phone marks answered reviews too.

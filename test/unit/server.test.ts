@@ -51,6 +51,13 @@ describe("server", async () => {
     expect(c.new).toContain("shout(\"world\")");
   });
 
+  test("the list has a print of each file's text, for the copies a page keeps; a file past max is refused", async () => {
+    const { files } = await (await fetch(`${url}/api/files`, auth)).json();
+    for (const f of files) expect(f.print).toMatch(/^([0-9a-f]{40}|deleted)$/);
+    expect((await fetch(`${url}/api/content?path=pkg/main.py&max=100000`, auth)).status).toBe(200);
+    for (const p of ["content", "file"]) expect([p, (await fetch(`${url}/api/${p}?path=pkg/main.py&max=20`, auth)).status]).toEqual([p, 413]);
+  });
+
   test("reads installed packages too, but nothing else outside the repo", async () => {
     const ok = await fetch(`${url}/api/file?path=${encodeURIComponent(join(site, "lib1/__init__.py"))}`, auth);
     expect(ok.status).toBe(200);
