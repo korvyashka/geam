@@ -31,6 +31,8 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
   reach, a VPN's for example. geam listens there and on no other; `GEAM_PHONE_PORT` picks
   another port. Tap the link it prints: the browser is paired and lists the reviews; tap one to open it. While it is
   on, `geam start` and `geam open` print the link too. `geam phone --off` ends it and forgets the paired phones.
+- `GEAM_STATE` (in the environment or `~/.config/geam/config`) sets the folder geam keeps its state in, for every
+  command and the Claude Code hooks. Not set, it stays `$XDG_STATE_HOME/geam`, else `~/.local/state/geam`.
 - File names in a thread's text are links when the file is in the repo: a click opens it in the review, at
   the line (`pkg/main.py:12`), the range (`:12-20`) or the column (`:12:5`) it names, lit up for a moment.
   Paths from the repo's root, with or without `./`, in code spans and in plain text; a bare name (`main.py`)
