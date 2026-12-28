@@ -38,14 +38,17 @@ printed, whole and not behind other words, so they can tap it in their phone's t
 ## On their phone
 
 The human may have only a phone: a terminal over SSH, and its browser. When they say so, or ask for the
-review on their phone, run `geam phone` in this session. It turns phone access on, over their tailnet
-only, and prints the link; give it to them as above. It stays on, so later starts print the link by
-themselves. The page it opens lists all open reviews, at an address that never changes.
+review on their phone, run `geam phone` in this session. It turns phone access on, at the address they set, and
+prints the link; give it to them as above. It stays on, so later starts print the link by themselves. The page it
+opens lists all open reviews, at an address that never changes.
 
 - The first link pairs their browser, once, within ten minutes. "This browser is not paired" or a used
   link: run `geam phone --pair` and give them the new one.
-- It stops and asks for something (a link to enable Serve, or a `sudo tailscale set …` command): pass that
-  on as it is. Only they can do it; then run `geam phone` again.
+- It says that `GEAM_LISTEN` is not set: ask them which address of this machine their phone can reach, one that only
+  their own devices reach (a VPN's, for example), and put `GEAM_LISTEN=<address>` in `~/.config/geam/config`. Never
+  choose one for them, and never `0.0.0.0`. When it could not listen, tell them what it says.
+- The page does not load on the phone: is the phone on that network (its VPN on)? After a reboot of this machine,
+  run `geam phone` again.
 - `geam phone --off` ends it and unpairs their phones: only when they ask.
 
 ## Answer a question

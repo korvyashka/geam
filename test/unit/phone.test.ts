@@ -1,8 +1,8 @@
-// `geam phone`: the open reviews on your phone, at one fixed address, over your tailnet only. First the list server
-// (src/server/hub.ts: pairing, the list, passing a paired phone on to a review), then bin/geam: the tailscale and
-// docker commands it runs, against a stub `tailscale` that keeps a serve config as the real one does.
+// `geam phone`: the open reviews on your phone, at one fixed address of your choice. First the list server
+// (src/server/hub.ts: pairing, the list, passing a paired phone on to a review), then bin/geam: the docker commands
+// it runs, against a stub `docker`.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { startHub } from "../../src/server/hub";
@@ -11,16 +11,18 @@ import { newPairing, pair, paired, phoneOrigin } from "../../src/server/phone";
 import { makeFixture, runCli } from "./helpers";
 
 const GEAM = join(import.meta.dir, "../../bin/geam");
-const HOST = "box.example.ts.net:47900";
-const PHONE = `https://${HOST}`;
+const IP = "192.0.2.1";
+const HOST = `${IP}:47900`;
+const PHONE = `http://${HOST}`;
 
-test("the phone's address: only an exact ts.net one counts", () => {
+test("the phone's address: only plain http at one IPv4 address and port counts", () => {
   const dir = mkdtempSync(join(tmpdir(), "geam-phone-"));
   expect(phoneOrigin(dir)).toBe(null);
-  writeFileSync(join(dir, "origin"), PHONE + "\n");
-  expect(phoneOrigin(dir)).toBe(PHONE);
-  for (const bad of ["", "*", "https://*.example.ts.net:47900", "https://.ts.net:47900", "http://box.example.ts.net:47900", "https://box.example.ts.net", "https://evil.example:47900",
-    "https://box.example.ts.net:47900/x", `${PHONE}\nhttps://evil.example:1`]) {
+  for (const good of [PHONE, "http://10.0.0.1:1024", "http://0.0.0.0:65535"]) {
+    writeFileSync(join(dir, "origin"), good + "\n");
+    expect(phoneOrigin(dir)).toBe(good);
+  }
+  for (const bad of ["", "*", "http://192.0.2.1", "http://192.0.2.1.evil.example:47900", "http://192.0.2:47900", `https://${HOST}`, "http://evil.example:47900", `${PHONE}/x`, `${PHONE}\nhttp://evil.example:1`]) {
     writeFileSync(join(dir, "origin"), bad);
     expect([bad, phoneOrigin(dir)]).toEqual([bad, null]);
   }
@@ -62,7 +64,6 @@ describe("the list server", async () => {
     const repo = makeFixture();
     const srv = await startServer({ repo, port: 0, token, stateDir: dir });
     writeFileSync(join(dir, "token"), token);
-    writeFileSync(join(dir, "port"), `${srv.port}\n`);
     return { key, token, srv, repo, dir };
   };
   const one = await review("aaaaaaaaaaaa");
@@ -72,30 +73,42 @@ describe("the list server", async () => {
   const squatter = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (got.push(req.url + JSON.stringify([...req.headers])), Response.json({ repo: "/x/squat", branch: "b", threads: [] })) });
   mkdirSync(join(root, "cccccccccccc"));
   writeFileSync(join(root, "cccccccccccc/token"), "token-of-cccccccccccc");
-  writeFileSync(join(root, "cccccccccccc/port"), String(squatter.port));
-  const hub = startHub({ port: 0, reviews: root, stateDir: state });
+  const ports: Record<string, number> = { [one.key]: one.srv.port!, [two.key]: two.srv.port!, cccccccccccc: squatter.port! };
+  const hub = startHub({ port: 0, reviews: root, stateDir: state, at: (key) => `127.0.0.1:${ports[key] ?? 1}` });
   const url = `http://127.0.0.1:${hub.port}`;
   afterAll(() => (hub.stop(), one.srv.stop(), two.srv.stop(), void squatter.stop(true)));
   let cookie = "";
   beforeEach(() => {
     writeFileSync(join(state, "origin"), PHONE + "\n");
-    cookie = `__Host-geam_phone=${pair(state, newPairing(state))}`;
+    cookie = `geam_phone=${pair(state, newPairing(state))}`;
   });
   const ask = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) => fetch(url + path, { redirect: "manual", ...init, headers: { host: HOST, ...headers } });
 
   test("answers only to the phone's address, with its own Origin or none, and only while phone access is on", async () => {
     expect((await ask("/", { cookie })).status).toBe(200);
     expect((await ask("/", { cookie, origin: PHONE })).status).toBe(200);
-    for (const h of [`127.0.0.1:${hub.port}`, "localhost", "other.example.ts.net:47900", "box.example.ts.net", "box.example.ts.net:47901", "evil.example"])
+    for (const h of [`127.0.0.1:${hub.port}`, "localhost", "192.0.2.2:47900", IP, `${IP}:47901`, "198.51.100.2:47900", "0.0.0.0:47900", "evil.example"])
       for (const p of ["/", "/vs/loader.js", "/pair"]) expect([h, p, (await ask(p, { host: h, cookie })).status]).toEqual([h, p, 403]);
-    for (const o of ["null", `http://${HOST}`, "https://box.example.ts.net", "https://box.example.ts.net:8443", "https://other.example.ts.net:47900"])
+    for (const o of ["null", `https://${HOST}`, `http://${IP}`, `http://${IP}:8443`, "http://192.0.2.2:47900"])
       for (const p of ["/", `/r/${one.key}/api/threads`]) expect([o, p, (await ask(p, { cookie, origin: o })).status]).toEqual([o, p, 403]);
     rmSync(join(state, "origin"));
     expect((await ask("/", { cookie })).status).toBe(403);
   });
 
+  test("on every address (0.0.0.0): any address by its number, never a name; the Origin must be that same one", async () => {
+    writeFileSync(join(state, "origin"), "http://0.0.0.0:47900\n");
+    for (const h of [HOST, "198.51.100.2:47900"]) {
+      const page = await ask(`/r/${one.key}/`, { host: h, cookie, origin: `http://${h}` });
+      expect([h, page.status]).toEqual([h, 200]);
+      expect(page.headers.get("content-security-policy")).toContain(`script-src 'self' http://${h};`);
+    }
+    for (const h of ["evil.example:47900", "192.0.2.1.evil.example:47900", IP, `${IP}:47901`]) expect([h, (await ask("/", { host: h, cookie })).status]).toEqual([h, 403]);
+    expect((await ask("/", { cookie, origin: "http://198.51.100.2:47900" })).status).toBe(403);
+    expect((await ask("/")).status).toBe(401);
+  });
+
   test("unpaired: 401 and no data anywhere; a review's own token does not help", async () => {
-    for (const c of ["", "__Host-geam_phone=", "__Host-geam_phone=wrong", `__Host-geam_phone=${one.token}`])
+    for (const c of ["", "geam_phone=", "geam_phone=wrong", `geam_phone=${one.token}`])
       for (const p of ["/", `/r/${one.key}/`, `/r/${one.key}/?t=${one.token}`, `/r/${one.key}/api/files`, `/r/${one.key}/api/files?t=${one.token}`, `/r/${one.key}/app.js`, `/r/${one.key}/ws`, "/r/dddddddddddd/", "/nope"]) {
         const r = await ask(p, { cookie: c, "x-geam-token": one.token });
         expect([c, p, r.status]).toEqual([c, p, 401]);
@@ -118,7 +131,7 @@ describe("the list server", async () => {
     const r = await post(code);
     expect(r.status).toBe(200);
     const set = r.headers.get("set-cookie")!;
-    expect(set).toMatch(/^__Host-geam_phone=[0-9a-f]{64}; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=34560000$/);
+    expect(set).toMatch(/^geam_phone=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=34560000$/);
     const mine = set.split(";")[0];
     expect((await post(code)).status).toBe(401);
     // an old link tapped on a phone that is paired already just goes on to the list
@@ -162,7 +175,7 @@ describe("the list server", async () => {
     expect(page.headers.get("set-cookie")).toBe(null);
     const csp = page.headers.get("content-security-policy")!;
     expect(csp).toContain(`script-src 'self' ${PHONE};`);
-    expect(csp).toContain(`connect-src 'self' wss://${HOST};`);
+    expect(csp).toContain(`connect-src 'self' ws://${HOST};`);
     expect(csp).not.toContain("127.0.0.1");
     expect(JSON.stringify([...page.headers]) + (await page.text())).not.toContain(one.token);
     for (const f of ["app.js", "boot.js", "style.css"]) expect([f, (await ask(`/r/${one.key}/${f}`, { cookie })).status]).toEqual([f, 200]);
@@ -213,7 +226,7 @@ describe("a review itself", async () => {
   const srv = await startServer({ repo: makeFixture(), port: 0, token, stateDir: mkdtempSync(join(tmpdir(), "geam-state-")) });
   afterAll(() => srv.stop());
 
-  test("answers to this machine's own names alone, never to a ts.net one", async () => {
+  test("answers to this machine's own names alone, never to the phone's address", async () => {
     const status = async (host: string) => (await fetch(`http://127.0.0.1:${srv.port}/?t=${token}`, { headers: { host } })).status;
     for (const h of [`127.0.0.1:${srv.port}`, `localhost:${srv.port}`]) expect([h, await status(h)]).toEqual([h, 200]);
     for (const h of [HOST, "evil.example", "127.0.0.1.evil.example", "127.0.0.1:1.evil.example"]) expect([h, await status(h)]).toEqual([h, 403]);
@@ -234,13 +247,13 @@ test("the cli makes a pairing link: one short line, to tap in a phone's terminal
   expect([none.code, none.out]).toEqual([1, ""]); // phone access is not on
   writeFileSync(join(dir, "origin"), PHONE + "\n");
   const r = await runCli(["pair"], "", { GEAM_STATE: dir });
-  expect(r.out).toMatch(/^https:\/\/box\.example\.ts\.net:47900\/pair#[a-z2-7]{12}\n$/);
+  expect(r.out).toMatch(/^http:\/\/192\.0\.2\.1:47900\/pair#[a-z2-7]{12}\n$/);
   const code = r.out.trim().split("#")[1];
   expect(readFileSync(join(dir, "pairing.json"), "utf8")).not.toContain(code);
   expect(pair(dir, code)).not.toBe(null);
 });
 
-/** One fake machine: a stub docker, whose list server runs or not, and a tailscale that keeps its serve config. */
+/** One fake machine: a stub docker, whose list server runs or not, and a config file that names the address. */
 function machine() {
   const home = mkdtempSync(join(tmpdir(), "geam-phone-"));
   const bins = join(home, "stubs");
@@ -249,62 +262,43 @@ function machine() {
   Bun.spawnSync(["git", "init", "-q", repo]);
   const root = join(home, ".local/state/geam");
   const dir = join(root, "phone");
-  const files = { log: join(home, "log"), serve: join(home, "serve.json"), mode: join(home, "mode"), hub: join(home, "hub"), closed: join(home, "closed") };
-  writeFileSync(files.serve, "{}");
+  const key = new Bun.CryptoHasher("sha1").update(realpathSync(repo)).digest("hex").slice(0, 12);
+  const files = { log: join(home, "log"), hub: join(home, "hub"), net: join(home, "net"), closed: join(home, "closed"), busy: join(home, "busy"), config: join(home, ".config/geam/config") };
+  mkdirSync(join(home, ".config/geam"), { recursive: true });
+  writeFileSync(files.config, `# geam\nGEAM_LISTEN=${IP}\n`);
   const stub = (name: string, body: string) => {
     writeFileSync(join(bins, name), body);
     chmodSync(join(bins, name), 0o755);
   };
+  // geam-ffffffffffff is a review of another state folder (another user's, a test's)
   stub(
     "docker",
     `#!/usr/bin/env bash
 echo "docker $*" >> "${files.log}"
 case "$1 $2" in
   "image inspect") echo sha256:new ;;
+  "network inspect") [ -e "${files.net}" ] || exit 1; echo "geam-${key} " ;;
+  "network create") touch "${files.net}" ;;
+  "network rm") rm -f "${files.net}" ;;
   "inspect "*) [ -e "${files.hub}" ] && cat "${files.hub}" || exit 1 ;;
-  "run "*) echo "true sha256:new" > "${files.hub}" ;;
+  "run "*)
+    if [[ "$*" == *"--name geam-phone"* ]]; then
+      [ ! -e "${files.busy}" ] || { echo "docker: listen tcp4: address already in use" >&2; exit 125; }
+      re=' -p ([0-9.]+:[0-9]+):'
+      [[ "$*" =~ $re ]] && echo "true sha256:new \${BASH_REMATCH[1]}" > "${files.hub}"
+    fi ;;
   "rm "*) rm -f "${files.hub}" ;;
-  "exec "*) echo "${PHONE}/pair#c0de" ;;
-  "ps "*) [ -e "${files.closed}" ] || echo 0123456789ab ;;
+  "exec "*) echo "$(cat "${dir}/origin")/pair#c0de" ;;
+  "ps "*)
+    if [[ "$*" == *"{12}"* ]]; then echo "geam-${key}"; echo geam-ffffffffffff
+    else [ -e "${files.closed}" ] || echo 0123456789ab; fi ;;
   "port "*) echo 127.0.0.1:47123 ;;
 esac
 exit 0
 `,
   );
-  // something answers at geam's port exactly when the list server runs
+  // something answers at the phone's address exactly when the list server runs
   stub("curl", `#!/usr/bin/env bash\necho "curl $*" >> "${files.log}"\n[ -e "${files.hub}" ]\n`);
-  stub(
-    "tailscale",
-    `#!/usr/bin/env bun
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-fs.appendFileSync("${files.log}", "tailscale " + args.join(" ") + "\\n");
-const mode = fs.existsSync("${files.mode}") ? fs.readFileSync("${files.mode}", "utf8") : "";
-const fail = (s) => { console.error(s); process.exit(1); };
-if (args[0] === "status") {
-  console.log(JSON.stringify({ BackendState: mode === "down" ? "Stopped" : "Running", Self: { HostName: "Box", DNSName: "box.example.ts.net." }, MagicDNSSuffix: "example.ts.net" }, null, 2));
-  process.exit(0);
-}
-if (args[0] !== "serve") fail("unexpected");
-const cfg = JSON.parse(fs.readFileSync("${files.serve}", "utf8"));
-if (args[1] === "status") { console.log(JSON.stringify(cfg, null, 2)); process.exit(0); }
-if (mode === "denied") fail("sending serve config: Access denied: serve config denied\\n\\nUse 'sudo tailscale serve'.\\nTo not require root, use 'sudo tailscale set --operator=$USER' once.");
-if (mode === "disabled") { console.log("Serve is not enabled on your tailnet.\\nTo enable, visit:\\n\\n         https://login.tailscale.com/f/serve?node=n0de\\n"); await new Promise((r) => setTimeout(r, 60000)); }
-const port = args.find((a) => a.startsWith("--https="))?.slice(8);
-const key = "box.example.ts.net:" + port;
-if (args.at(-1) === "off") {
-  const h = cfg.Web?.[key]?.Handlers;
-  if (!h?.["/"]) fail("error: failed to remove web serve: handler does not exist");
-  delete h["/"];
-  if (!Object.keys(h).length) { delete cfg.Web[key]; delete cfg.TCP[port]; }
-  for (const k of ["Web", "TCP"]) if (!Object.keys(cfg[k]).length) delete cfg[k];
-} else {
-  (cfg.TCP ??= {})[port] = { HTTPS: true };
-  ((cfg.Web ??= {})[key] ??= { Handlers: {} }).Handlers["/"] = { Proxy: args.at(-1) };
-}
-fs.writeFileSync("${files.serve}", JSON.stringify(cfg));
-`,
-  );
   const run = async (...given: (string | Record<string, string>)[]) => {
     const args = given.filter((a) => typeof a === "string");
     const env = Object.assign({}, ...given.filter((a) => typeof a !== "string"));
@@ -318,194 +312,177 @@ fs.writeFileSync("${files.serve}", JSON.stringify(cfg));
     });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     const log = existsSync(files.log) ? readFileSync(files.log, "utf8").trim().split("\n") : [];
-    // the commands that change something, not the ones that ask
-    const changes = log.filter((l) => l.startsWith("tailscale ") && !/^tailscale (serve )?status /.test(l));
-    return { out, err, code, log, changes };
+    /** the list server's starts, and every address a port was published on */
+    const starts = log.filter((l) => l.startsWith("docker run") && l.includes("--name geam-phone"));
+    const published = log.filter((l) => l.startsWith("docker run")).flatMap((l) => [...l.matchAll(/ (?:-p|--publish)[ =](\S+)/g)].map((m) => m[1]));
+    return { out, err, code, log, starts, published, links: out.split("\n").filter((l) => /^http:\/\/[0-9.]+:\d+\//.test(l)) };
   };
-  const serve = () => JSON.parse(readFileSync(files.serve, "utf8"));
   /** The files of phone access that are there, the port's aside (it stays, so the address does). */
-  const on = () => ["origin", "origin.off", "pairing.json", "devices.json"].filter((f) => existsSync(join(dir, f)));
+  const on = () => ["origin", "pairing.json", "devices.json"].filter((f) => existsSync(join(dir, f)));
   const hub = () => existsSync(files.hub);
-  return { home, bins, root, dir, files, run, serve, on, hub };
+  return { home, bins, root, dir, key, files, run, on, hub };
 }
 
-const ON = "tailscale serve --bg --yes --https=47900 http://127.0.0.1:47900";
-const OFF = "tailscale serve --https=47900 --set-path=/ off";
-/** What someone serves besides geam. */
-const OTHERS = {
-  TCP: { "443": { HTTPS: true }, "8443": { HTTPS: true } },
-  Web: { "box.example.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } }, "box.example.ts.net:8443": { Handlers: { "/x": { Path: "/srv/x" } } } },
-};
-
 describe("geam phone", () => {
-  test("one address, one entry: serves the list, prints the pairing link on a line of its own; --off undoes it all", async () => {
+  test("publishes the list on the given address alone, prints the pairing link on a line of its own; --off undoes it all", async () => {
     const m = machine();
-    writeFileSync(m.files.serve, JSON.stringify(OTHERS));
+    mkdirSync(join(m.root, m.key), { recursive: true });
     const r = await m.run("phone");
-    expect([r.code, r.err]).toEqual([0, ""]);
-    expect(r.changes).toEqual([ON]);
+    expect([r.code, r.err, r.links]).toEqual([0, "", [`${PHONE}/pair#c0de`]]);
     expect(readFileSync(join(m.dir, "origin"), "utf8")).toBe(PHONE + "\n");
-    expect(r.out.split("\n")).toContain(`${PHONE}/pair#c0de`);
-    // the list server listens on this machine alone, and comes back after a reboot
-    const start = r.log.find((l) => l.startsWith("docker run"))!;
-    expect(start).toContain("--name geam-phone");
-    expect(start).toContain("-e GEAM_HOST=127.0.0.1 -e GEAM_PORT=47900");
-    expect(start).toContain("--restart unless-stopped");
-    expect(start).toContain(`src=${m.root},dst=/reviews,readonly`);
-    // again, with a phone paired: the list's address; nothing is started or served twice
+    expect(r.published).toEqual([`${HOST}:47900`]);
+    expect(r.starts.length).toBe(1);
+    expect(r.starts[0]).toContain("--restart unless-stopped"); // it comes back after a reboot
+    expect(r.starts[0]).toContain("--network geam-phone ");
+    expect(r.starts[0]).toContain(`src=${m.root},dst=/reviews,readonly`);
+    // it reaches the reviews over a docker network of their own, and only this state folder's
+    expect(r.log.filter((l) => l.startsWith("docker network connect"))).toEqual([`docker network connect geam-phone geam-${m.key}`]);
+    // again, with a phone paired: the list's address; nothing is started twice
     writeFileSync(join(m.dir, "devices.json"), "[{}]");
     const again = await m.run("phone");
-    expect([again.code, again.changes, again.log.filter((l) => l.startsWith("docker run"))]).toEqual([0, [], []]);
-    expect(m.on()).toEqual(["origin", "devices.json"]);
-    expect(again.out.split("\n")).toContain(`${PHONE}/`);
-    expect(again.out).not.toContain("/pair#");
+    expect([again.code, again.starts, again.links, m.on()]).toEqual([0, [], [`${PHONE}/`], ["origin", "devices.json"]]);
     // another phone (or another browser on it) pairs beside the first
     const more = await m.run("phone", "--pair");
-    expect([more.code, more.changes, m.on()]).toEqual([0, [], ["origin", "devices.json"]]);
-    expect(more.out.split("\n")).toContain(`${PHONE}/pair#c0de`);
-    // off: the phones' cookies are revoked, and what else is served stays exactly as it was
+    expect([more.code, more.starts, more.links, m.on()]).toEqual([0, [], [`${PHONE}/pair#c0de`], ["origin", "devices.json"]]);
+    // off: nothing is left, and the phones' cookies are revoked
     const off = await m.run("phone", "--off");
-    expect([off.code, off.err, off.changes]).toEqual([0, "", [OFF]]);
-    expect([m.serve(), m.on(), m.hub()]).toEqual([OTHERS, [], false]);
-    expect((await m.run("phone", "--off")).changes).toEqual([]);
+    expect([off.code, off.err, m.on(), m.hub(), existsSync(m.files.net)]).toEqual([0, "", [], false, false]);
+    expect((await m.run("phone", "--off")).log).toEqual([]);
   });
 
   test("geam start and geam open print the link too, while phone access is on: pairing first, then the list", async () => {
     const m = machine();
-    for (const c of ["start", "open"]) expect([c, (await m.run(c)).out.includes("ts.net")]).toEqual([c, false]);
+    for (const c of ["start", "open"]) expect([c, (await m.run(c)).links]).toEqual([c, []]);
     await m.run("phone");
     for (const c of ["start", "open"]) {
       const r = await m.run(c);
-      expect([c, r.code, r.out.split("\n").filter((l) => l.includes("ts.net"))]).toEqual([c, 0, [`${PHONE}/pair#c0de`]]);
+      expect([c, r.code, r.links]).toEqual([c, 0, [`${PHONE}/pair#c0de`]]);
     }
     writeFileSync(join(m.dir, "devices.json"), "[{}]");
-    for (const c of ["start", "open"]) expect([c, (await m.run(c)).out.split("\n").filter((l) => l.includes("ts.net"))]).toEqual([c, [`${PHONE}/`]]);
-    // the first start of a review as well
+    for (const c of ["start", "open"]) expect([c, (await m.run(c)).links]).toEqual([c, [`${PHONE}/`]]);
+    // the first start of a review as well: the list server is let through to it, its own port stays on this machine
     writeFileSync(m.files.closed, "");
     const first = await m.run("start");
-    expect([first.code, first.out.split("\n").filter((l) => l.includes("ts.net"))]).toEqual([0, [`${PHONE}/`]]);
+    expect([first.code, first.links]).toEqual([0, [`${PHONE}/`]]);
+    expect(first.log).toContain(`docker network connect geam-phone geam-${m.key}`);
+    expect(first.published.length).toBe(1);
+    expect(first.published[0]).toMatch(/^127\.0\.0\.1:\d+:7777$/);
     // with no browser on this machine geam open still gives the link
     rmSync(m.files.closed);
     const r = await m.run("open", { GEAM_NO_WINDOW: "", GEAM_BROWSER: "no-such-browser" });
-    expect([r.code, r.out.includes(`${PHONE}/`)]).toEqual([0, true]);
+    expect([r.code, r.links]).toEqual([0, [`${PHONE}/`]]);
     await m.run("phone", "--off");
-    expect((await m.run("start")).out).not.toContain("ts.net");
+    expect((await m.run("start")).links).toEqual([]);
   });
 
   test("the address stays: across geam stop, geam start, off and on again", async () => {
     const m = machine();
     await m.run("phone");
     const stop = await m.run("stop");
-    expect([stop.code, stop.changes, m.on(), m.hub()]).toEqual([0, [], ["origin"], true]);
-    // a list server of an older image, or one that is gone, is started anew by the next geam start
-    for (const was of ["true sha256:old\n", "false sha256:new\n", null]) {
+    expect([stop.code, m.on(), m.hub()]).toEqual([0, ["origin"], true]);
+    // a list server of an older image, one published elsewhere, or one that is gone, is started anew by the next geam start
+    for (const was of [`true sha256:old ${HOST}\n`, `false sha256:new ${HOST}\n`, "true sha256:new \n", "true sha256:new 192.0.2.9:47900\n", null]) {
       if (was) writeFileSync(m.files.hub, was);
       else rmSync(m.files.hub);
       const start = await m.run("start");
-      expect([was, start.log.filter((l) => l.startsWith("docker run") && l.includes("--name geam-phone")).length, start.changes]).toEqual([was, 1, []]);
+      expect([was, start.starts.length, start.published]).toEqual([was, 1, [`${HOST}:47900`]]);
     }
-    expect((await m.run("start")).log.filter((l) => l.startsWith("docker run"))).toEqual([]);
+    expect((await m.run("start")).starts).toEqual([]);
     await m.run("phone", "--off");
     expect((await m.run("start")).log.filter((l) => l.includes("geam-phone"))).toEqual([]);
-    expect((await m.run("phone")).changes).toEqual([ON]);
+    expect((await m.run("phone")).links).toEqual([`${PHONE}/pair#c0de`]);
   });
 
-  test("another entry on geam's port is left alone", async () => {
-    for (const web of [{ Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } }, { Handlers: { "/x": { Path: "/srv" } } }]) {
-      const m = machine();
-      const cfg = { TCP: { "47900": { HTTPS: true } }, Web: { [HOST]: web } };
-      writeFileSync(m.files.serve, JSON.stringify(cfg));
-      // the first time geam takes the next port, and keeps it
-      const r = await m.run("phone");
-      expect([r.code, r.changes]).toEqual([0, [ON.replaceAll("47900", "47901")]]);
-      expect(m.serve().Web[HOST]).toEqual(web);
-      await m.run("phone", "--off");
-      expect(m.serve()).toEqual(cfg);
-      // once the port is geam's the address must not move: say so instead
-      writeFileSync(join(m.dir, "port"), "47900\n");
-      const no = await m.run("phone");
-      expect([no.code, no.changes, m.on(), m.hub()]).toEqual([1, [], [], false]);
-      expect(no.err).toContain("47900");
+  test("GEAM_PHONE_PORT picks another port, and it is kept", async () => {
+    const m = machine();
+    const r = await m.run("phone", { GEAM_PHONE_PORT: "48123" });
+    expect([r.code, r.published, r.links]).toEqual([0, [`${IP}:48123:48123`], [`http://${IP}:48123/pair#c0de`]]);
+    expect((await m.run("phone")).links).toEqual([`http://${IP}:48123/pair#c0de`]);
+    // from the config file too; the environment wins
+    writeFileSync(m.files.config, `GEAM_LISTEN=${IP}\nGEAM_PHONE_PORT=48125\n`);
+    expect((await m.run("phone")).published).toEqual([`${IP}:48125:48125`]);
+    const moved = await m.run("phone", { GEAM_PHONE_PORT: "48124" });
+    expect([moved.code, moved.published]).toEqual([0, [`${IP}:48124:48124`]]);
+    for (const bad of ["x", "0", "80", "70000", "1:2", "0.0.0.0:48000"]) {
+      const no = await m.run("phone", { GEAM_PHONE_PORT: bad });
+      expect([bad, no.code, no.published]).toEqual([bad, 1, []]);
+      expect(no.err).toContain("GEAM_PHONE_PORT");
     }
   });
 
-  test("without operator rights: the one command to run, and nothing left on", async () => {
+  test("GEAM_LISTEN: from the environment, else from the config file, which is read and never run", async () => {
     const m = machine();
-    writeFileSync(m.files.mode, "denied");
+    writeFileSync(m.files.config, `# my address\nOTHER=$(touch ${m.home}/ran)\n GEAM_LISTEN = "192.0.2.7" \r\n$(touch ${m.home}/ran)`);
+    expect((await m.run("phone")).published).toEqual(["192.0.2.7:47900:47900"]);
+    expect((await m.run("phone", { GEAM_LISTEN: "192.0.2.8" })).published).toEqual(["192.0.2.8:47900:47900"]);
+    expect(existsSync(join(m.home, "ran"))).toBe(false);
+    rmSync(m.files.config);
+    mkdirSync(join(m.home, "xdg/geam"), { recursive: true });
+    writeFileSync(join(m.home, "xdg/geam/config"), "GEAM_LISTEN=192.0.2.9");
+    expect((await m.run("phone", { XDG_CONFIG_HOME: join(m.home, "xdg") })).published).toEqual(["192.0.2.9:47900:47900"]);
+  });
+
+  test("without GEAM_LISTEN, or with anything but one IPv4 address: says so and changes nothing", async () => {
+    const m = machine();
+    const fails = async (why: string, args: string[], env: Record<string, string>) => {
+      const r = await m.run("phone", ...args, env);
+      expect([why, env, r.code, r.published, r.links, m.on(), m.hub()]).toEqual([why, env, 1, [], [], [], false]);
+      expect(r.err).toContain(why);
+    };
+    await fails("usage", ["--of"], {});
+    for (const bad of ["*", "::", "localhost", "192.0.2", "192.0.2.1.5", "192.0.2.256", "192.0.2.1:80", "00.0.0.0", "0", "192.0.2.1 -p 0.0.0.0"]) await fails("GEAM_LISTEN", [], { GEAM_LISTEN: bad });
+    rmSync(m.files.config);
+    await fails(".config/geam/config", [], {});
+  });
+
+  test("every address only when 0.0.0.0 is written out, and then with a warning", async () => {
+    const m = machine();
+    const one = await m.run("phone");
+    expect([one.err, one.published]).toEqual(["", [`${HOST}:47900`]]);
+    const all = await m.run("phone", { GEAM_LISTEN: "0.0.0.0" });
+    expect([all.code, all.published]).toEqual([0, ["0.0.0.0:47900:47900"]]);
+    expect(all.err).toContain("every network");
+    // a link that can be tapped: one of this machine's own addresses
+    expect(all.links.length).toBe(1);
+    expect(all.links[0]).not.toContain("0.0.0.0");
+  });
+
+  test("a saved address that is damaged is not published on", async () => {
+    const m = machine();
+    mkdirSync(m.dir, { recursive: true });
+    for (const bad of ["", "http://:47900", "http://47900", "https://box.example:47900", "http://192.0.2.1:"]) {
+      writeFileSync(join(m.dir, "origin"), bad + "\n");
+      const start = await m.run("start");
+      expect([bad, start.published, start.links]).toEqual([bad, [], []]);
+      expect(start.err).toContain("geam phone");
+    }
+  });
+
+  test("a port something else holds: says so; nothing is left on, and what was on stays as it was", async () => {
+    const m = machine();
+    writeFileSync(m.files.busy, "");
     const r = await m.run("phone");
-    expect([r.code, m.on(), m.hub()]).toEqual([1, [], false]);
-    expect(r.err).toContain("sudo tailscale set --operator=$USER");
-    expect(r.err).not.toContain("sudo tailscale serve");
-    expect(r.out).not.toContain("/pair#");
-  });
-
-  test("serve not enabled on the tailnet: the link that enables it, at once (tailscale itself would wait)", async () => {
-    const m = machine();
-    writeFileSync(m.files.mode, "disabled");
-    const t0 = Date.now();
-    const r = await m.run("phone");
-    expect(Date.now() - t0).toBeLessThan(10_000);
-    expect([r.code, m.on(), m.hub()]).toEqual([1, [], false]);
-    expect(r.err).toContain("https://login.tailscale.com/f/serve?node=n0de");
-  });
-
-  test("tailscale down or missing, a wrong flag: says so and changes nothing", async () => {
-    const m = machine();
-    writeFileSync(m.files.mode, "down");
-    let r = await m.run("phone");
-    expect([r.code, r.changes, m.hub()]).toEqual([1, [], false]);
-    expect(r.err).toContain("tailscale up");
-    rmSync(m.files.mode);
-    r = await m.run("phone", "--of");
-    expect([r.code, r.changes, m.hub()]).toEqual([1, [], false]);
-    rmSync(join(m.bins, "tailscale"));
-    r = await m.run("phone");
-    expect([r.code, m.hub()]).toEqual([1, false]);
-    expect(r.err).toContain("tailscale");
-  });
-
-  test("when tailscale refuses to turn it off, the list is gone and the phones are unpaired; geam tries again later", async () => {
-    const m = machine();
+    expect([r.code, r.links, m.on(), m.hub()]).toEqual([1, [], [], false]);
+    expect(r.err).toContain("GEAM_PHONE_PORT");
+    rmSync(m.files.busy);
     await m.run("phone");
     writeFileSync(join(m.dir, "devices.json"), "[{}]");
-    writeFileSync(m.files.mode, "denied");
-    const r = await m.run("phone", "--off");
-    expect([r.code, m.on(), m.hub()]).toEqual([1, ["origin.off"], false]);
-    expect(r.err).toContain("sudo tailscale set --operator=$USER");
-    rmSync(m.files.mode);
-    expect((await m.run("start")).changes).toEqual([OFF]);
-    expect([m.serve(), m.on()]).toEqual([{}, []]);
-    // turned on again meanwhile: the old attempt is forgotten, and does not end it later
-    await m.run("phone");
-    writeFileSync(m.files.mode, "denied");
-    await m.run("phone", "--off");
-    expect((await m.run("phone")).code).toBe(0);
-    rmSync(m.files.mode);
-    expect((await m.run("start")).changes).toEqual([]);
-    expect([m.on(), m.hub()]).toEqual([["origin"], true]);
-  });
-
-  test("a phone that is paired stays so when geam phone fails", async () => {
-    const m = machine();
-    await m.run("phone");
-    writeFileSync(join(m.dir, "devices.json"), "[{}]");
-    writeFileSync(m.files.serve, "{}"); // someone reset the serve config
-    writeFileSync(m.files.mode, "denied");
-    expect((await m.run("phone")).code).toBe(1);
-    expect([m.on(), m.hub()]).toEqual([["origin", "devices.json"], true]);
+    writeFileSync(m.files.busy, "");
+    expect((await m.run("phone", { GEAM_PHONE_PORT: "48123" })).code).toBe(1);
+    expect([m.on(), readFileSync(join(m.dir, "origin"), "utf8")]).toEqual([["origin", "devices.json"], PHONE + "\n"]);
+    rmSync(m.files.busy);
+    expect((await m.run("start")).links).toEqual([`${PHONE}/`]);
   });
 
   test("geam uninstall ends it first", async () => {
     const m = machine();
-    writeFileSync(m.files.serve, JSON.stringify(OTHERS));
     await m.run("phone");
-    expect((await m.run("uninstall")).changes).toEqual([OFF]);
-    expect([m.serve(), m.on(), m.hub()]).toEqual([OTHERS, [], false]);
+    expect((await m.run("uninstall")).code).toBe(0);
+    expect([m.on(), m.hub(), existsSync(m.files.net)]).toEqual([[], false, false]);
   });
 
-  test("bin/geam never funnels, never resets the serve config, never runs sudo", () => {
+  test("bin/geam never runs sudo", () => {
     const code = readFileSync(GEAM, "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
-    expect(code).not.toMatch(/tailscale"? (funnel|serve reset|set)\b(?! --operator=\\\$USER)/);
     expect(code).not.toMatch(/^\s*sudo /m);
   });
 });

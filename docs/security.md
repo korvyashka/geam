@@ -26,13 +26,18 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 
 ## On your phone
 
-`geam phone` is off until you, or Claude when you ask, run it. It starts one more container, `geam-phone`: a list server on
-`127.0.0.1` that shows the open reviews and passes a paired phone on to them. `tailscale serve` puts it at
-`https://<machine>.<tailnet>.ts.net:<port>`, one address that stays (port 47900, or the next free one).
+`geam phone` is off until you, or Claude when you ask, run it, and it needs `GEAM_LISTEN`: one IPv4 address of this
+machine, from the environment or `~/.config/geam/config` (read as text, never run). It starts one more container,
+`geam-phone`: a list server that shows the open reviews and passes a paired phone on to them. Docker publishes its
+port on that address and on no other: `http://192.0.2.1:47900/`, say. The address stays.
 
-**Who can reach it.** Every device your tailnet's access rules let connect to this machine on that port: yours, and
-other people's if you share the tailnet or the machine. Not the internet: geam never uses `tailscale funnel`, and
-Funnel cannot use this port. Nothing of geam's listens on anything but `127.0.0.1`; tailscale passes the requests on.
+**Who can reach it.** Every device that can reach that address: so give one that only your own devices reach, for
+example a VPN address. Nothing of geam's listens on any other address: the reviews are published on `127.0.0.1`, the
+list on `GEAM_LISTEN`. geam never picks an address itself. `0.0.0.0`, every network this machine is on, works only when
+you write exactly that, and geam warns each time you run `geam phone`.
+
+**Plain http.** geam adds no encryption of its own. On a VPN address the VPN encrypts what travels. On a plain LAN
+address, whoever can read that network's traffic can read the reviews, and the cookie that opens them.
 
 **What they get.** Unpaired: the pairing page and the public files (Monaco, fonts, mascot, icon); everything else is
 `401`, with no data. Paired: all open reviews, and in them everything you can do in the page: read any file of the
@@ -40,26 +45,28 @@ repo and its installed packages, and write comments that go to your Claude sessi
 (`/internal/…`) are not passed on.
 
 **Pairing.** The link holds a random code, good once, for ten minutes, behind a `#`, so it is in no request line, and
-the page's script sends it, so a preview of the link does not use it up. Whoever on your tailnet opens the link first is paired:
-treat it as a password until you have used it. The browser gets a cookie (`__Host-`, `Secure`, `HttpOnly`,
-`SameSite=Strict`, 400 days from the last visit). geam keeps only the hashes of codes and cookies. The reviews' own
+the page's script sends it, so a preview of the link does not use it up. Whoever opens the link first is paired:
+treat it as a password until you have used it. The browser gets a cookie (`HttpOnly`,
+`SameSite=Strict`, 400 days from the last visit; not `Secure`, which plain http does not allow). geam keeps only the hashes of codes and cookies. The reviews' own
 tokens never reach the phone.
 
-**What the server accepts.** A `Host` that is exactly that one `ts.net` name and port, and no `Origin` but its own;
+**What the server accepts.** A `Host` that is exactly that one address and port (with `0.0.0.0`, any address by its number, never a name), and no `Origin` but its own;
 anything else is refused (403). The page's policy names that address only. A review's own server answers to
-`127.0.0.1` and `localhost` alone. Before the list server sends a review's token to its port, what listens there must prove
-that it has the token already: a review may be long gone and its port someone else's.
+`127.0.0.1` and `localhost` alone. Before the list server sends a review's token on, what answers in its place must prove
+that it has the token already.
 
-**When it ends.** `geam phone --off` first removes the list server, open connections included, and forgets the paired
-phones, so their cookies are worth nothing; then it removes geam's own entry from tailscale. Other entries are not
-touched. Until then it stays on, over reboots too; `geam stop` ends a review, not phone access.
+**When it ends.** `geam phone --off` removes the list server, open connections included, and forgets the paired
+phones, so their cookies are worth nothing. Until then it stays on, over reboots too; `geam stop` ends a review, not
+phone access.
 
 **Known and accepted.**
-- A cookie belongs to a host name, not to a port: other things you serve at this machine's `ts.net` name are sent the
-  phone's cookie too. Serve only what you trust there.
-- The list server runs on the host's network, to reach the reviews on `127.0.0.1`, and has geam's state folder mounted read-only.
-- For HTTPS, tailscale gets a certificate from Let's Encrypt, and every certificate's name is listed in public logs:
-  your machine's `ts.net` name becomes public. It leads nowhere outside the tailnet.
+- A cookie belongs to an address, not to a port: the phone also sends its cookie to other things you serve on this
+  machine at that address. Serve only what you trust there.
+- Linux takes a packet for any of its own addresses on any interface. Someone on another network of this machine who
+  routes that address to it on purpose may so reach the port, and then finds what an unpaired device finds: `401`.
+- Programs and containers on this machine can reach the port as well, and find the same.
+- The list server reaches the reviews over a docker network, `geam-phone`, that holds only them, and has geam's state
+  folder, tokens included, mounted read-only.
 
 ## Prompt injection
 
@@ -80,7 +87,7 @@ careful permissions, and read what it proposes before you accept it.
   Monaco's files (`/vs/`) and the bundled fonts (`/fonts/`), library code with no data.
 - **Path traversal**: `..`, absolute paths, `%2e%2e`, `%2f`, `%5c` on `/api/file`, `/api/content` (both sides),
   `/api/viewed`, `/api/hover`, new threads, `/vs/` and `/fonts/` stay inside their folders.
-- **127.0.0.1 only** (for `geam phone`, see above): the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
+- **127.0.0.1 only** (`geam phone` adds the address you set, see above): the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
   `127.0.0.1` only (`-p 127.0.0.1:<port>:7777`).
 - **Read-only mounts**: the repo, the main repo's `.git` (for worktrees) and the virtualenv are mounted
   `readonly`. Writable: only the review's state folder (`/state`; the phone list's own in its container) and the sockets that reach Claude (the session's messaging socket, herdr's).

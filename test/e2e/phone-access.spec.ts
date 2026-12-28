@@ -1,13 +1,12 @@
-// The page as a phone gets it: over HTTPS at the machine's tailnet name (serve.ts stands in for tailscale serve).
+// The page as a phone gets it: over plain http at the address the user set (Chromium is told that it is here).
 import { expect, test } from "@playwright/test";
 
 const base = Number(new URL(process.env.BASE_URL!).port);
-const phone = `https://box.example.ts.net:${base + 3}`;
+const phone = `http://192.0.2.1:${base + 3}`;
 const code = async () => (await fetch(`http://127.0.0.1:${base + 2}/code`)).text();
 
 test.use({
-  ignoreHTTPSErrors: true,
-  launchOptions: { args: ["--host-resolver-rules=MAP *.example.ts.net 127.0.0.1"] },
+  launchOptions: { args: ["--host-resolver-rules=MAP 192.0.2.* 127.0.0.1"] },
 });
 
 test("tap the link: paired, the list; tap a review: the whole page works; later the bare address is enough", async ({ page, context }) => {
@@ -22,7 +21,7 @@ test("tap the link: paired, the list; tap a review: the whole page works; later 
   await expect(page.locator("li", { hasText: "repo2" })).toContainText(/\d+ open/);
   expect(await csp()).toEqual([]);
   const cookies = await context.cookies(phone);
-  expect(cookies.map((c) => [c.name, c.secure, c.httpOnly, c.sameSite])).toEqual([["__Host-geam_phone", true, true, "Strict"]]);
+  expect(cookies.map((c) => [c.name, c.secure, c.httpOnly, c.sameSite])).toEqual([["geam_phone", false, true, "Strict"]]);
   expect(cookies[0].expires).toBeGreaterThan(Date.now() / 1000 + 300 * 24 * 3600);
 
   await page.locator("li a", { hasText: "repo2" }).click();
@@ -61,5 +60,5 @@ test("a browser that is not paired gets nothing, a used link says what to do", a
   expect((await page.goto(`${phone}/r/aaaaaaaaaaaa/?t=e2e`))!.status()).toBe(401);
   await page.goto(`${phone}/pair#aaaaaaaaaaaa`);
   await expect(page.locator("#say")).toContainText("geam phone --pair");
-  expect((await page.goto(`https://other.example.ts.net:${base + 3}/`))!.status()).toBe(403);
+  expect((await page.goto(`http://192.0.2.2:${base + 3}/`))!.status()).toBe(403);
 });

@@ -216,18 +216,16 @@ describe("bin/geam", () => {
     for (const l of [run, ...code.split("\n").filter((x) => x.includes("docker run"))]) expect(/\s(-v|--volume)[ =]/.test(l)).toBe(false);
   });
 
-  test("the review's port is published on 127.0.0.1 only", () => {
+  // what the commands really publish, for addresses of every kind: phone.test.ts
+  test("ports are published on 127.0.0.1 (the review) and the one address the user set (the phone's list) only", () => {
     const code = script.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
-    const published = [...code.matchAll(/\s(?:-p|--publish)[ =]"?([^"\s]+:7777)\b/g)].map((m) => m[1]);
+    const published = [...code.matchAll(/\s(?:-p|--publish)[ =]"?([^"\s]+:[^"\s]+)/g)].map((m) => m[1]);
     expect(code).not.toMatch(/\s(-P|--publish-all)\s/);
-    expect(published.length).toBeGreaterThan(0);
-    for (const p of published) expect(p).toStartWith("127.0.0.1:");
-  });
-
-  test("the phone's list server, on the host's network, listens on 127.0.0.1 only", () => {
-    const run = script.slice(script.indexOf("docker run -d --init --restart"), script.indexOf("/app/src/server/hub.ts"));
-    expect(run).toContain("--network host");
-    expect(run).toContain("-e GEAM_HOST=127.0.0.1 ");
+    expect(published.sort()).toEqual(["$ip:$port:$port", "127.0.0.1:$port:7777"]);
+    const hub = code.slice(code.indexOf("phone_hub() {"), code.indexOf("phone_link() {"));
+    expect(hub).not.toContain("--network host");
+    expect(hub.indexOf('is_ipv4 "$ip"')).toBeGreaterThan(0);
+    expect(hub.indexOf('is_ipv4 "$ip"')).toBeLessThan(hub.indexOf("docker run"));
   });
 
   test("the token file is the user's alone", () => {

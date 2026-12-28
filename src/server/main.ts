@@ -371,7 +371,7 @@ export async function startServer(o: Options) {
       // needs the review's token.
       const open = await publicFile(p);
       if (open) return open;
-      // for the list server, before it sends the token to whatever listens on this port
+      // for the list server, before it sends the token to whatever answers here
       if (p === "/proof") {
         const n = url.searchParams.get("n") ?? "";
         return /^[0-9a-f]{32}$/.test(n) ? new Response(proof(o.token, n)) : new Response("bad request", { status: 400 });

@@ -1,11 +1,11 @@
 // Phone access (`geam phone`): what its state folder holds, for the list server (hub.ts) and the cli.
-//   origin        the one address, https://<machine>.<tailnet>.ts.net:<port>, while phone access is on (bin/geam)
+//   origin        the one address, http://<IPv4 address>:<port>, while phone access is on (bin/geam)
 //   pairing.json  the hashes of the one-time codes in the links geam printed
 //   devices.json  the hashes of the paired phones' cookies; bin/geam deletes it to revoke them all
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const ADDRESS = /^https:\/\/([a-z0-9-]+\.)+ts\.net:\d{1,5}\n?$/;
+const ADDRESS = /^http:\/\/\d{1,3}(\.\d{1,3}){3}:\d{1,5}\n?$/;
 const CODE_LIFE = 10 * 60_000;
 
 const sha = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
@@ -17,6 +17,18 @@ export function phoneOrigin(dir: string): string | null {
   if (!existsSync(file)) return null;
   const text = readFileSync(file, "utf8");
   return ADDRESS.test(text) ? text.trim() : null;
+}
+
+/**
+ * The origin a request with this Host is for, or null when it is not the phone's address. Listening on every address
+ * (0.0.0.0), that is any address by its number: a name could be another site's, pointed here.
+ */
+export function originFor(dir: string, host: string | null): string | null {
+  const origin = phoneOrigin(dir);
+  const asked = `http://${host}`;
+  if (!origin || !ADDRESS.test(asked)) return null;
+  const every = origin.startsWith("http://0.0.0.0:") && asked.split(":")[2] === origin.split(":")[2];
+  return every || asked === origin ? asked : null;
 }
 
 function load<T>(file: string): T[] {
