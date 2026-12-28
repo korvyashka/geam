@@ -16,8 +16,8 @@
 #   geam build            build the image (from a source checkout)
 #   geam uninstall        remove the command and the images; asks before deleting the saved reviews
 #
-# GEAM_LISTEN (one IPv4 address of this machine) and GEAM_PHONE_PORT are read from the environment, else from
-# ~/.config/geam/config, lines of NAME=value.
+# GEAM_LISTEN (one IPv4 address of this machine), GEAM_PHONE_PORT and GEAM_STATE (the folder geam keeps its state
+# in) are read from the environment, else from ~/.config/geam/config, lines of NAME=value.
 set -euo pipefail
 
 # The GitHub repo, owner/name: the one place it is written. Images, releases and the plugin all follow it.
@@ -26,7 +26,6 @@ GEAM_GITHUB=korvyashka/geam
 GEAM_VERSION=0.1.0
 
 GEAM_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/geam"
 REGISTRY="ghcr.io/$(printf '%s' "${GEAM_GITHUB%%/*}" | tr '[:upper:]' '[:lower:]')"
 # From a source checkout geam builds its images from it, as a developer wants; anywhere else (installed by
 # install.sh, or the plugin's copy) it pulls the release's images from the registry.
@@ -52,6 +51,26 @@ setting() {
   [ -f "$CONFIG" ] || return 0
   sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -1 | sed -E "s/[[:space:]]+$//; s/^([\"'])(.*)\\1$/\\2/" | tr -d '\n'
 }
+
+# Where geam keeps its state: GEAM_STATE, the folder itself, else geam/ in the user's state folder. A ~ or $HOME it
+# starts with is the home folder (the config file is not run, so no shell expands it).
+state_root() {
+  local dir
+  dir=$(setting GEAM_STATE) || true
+  [ -n "$dir" ] || { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/geam"; return; }
+  # shellcheck disable=SC2016,SC2088
+  case $dir in
+    '~'|'~/'*) dir=$HOME${dir#'~'} ;;
+    '$HOME'|'$HOME/'*) dir=$HOME${dir#'$HOME'} ;;
+    '${HOME}'|'${HOME}/'*) dir=$HOME${dir#'${HOME}'} ;;
+  esac
+  while [[ $dir == */ ]]; do dir=${dir%/}; done
+  # geam uninstall deletes this folder: never the home folder or /
+  [[ $dir == /* && $dir != "${HOME%/}" ]] || die "GEAM_STATE must be the full path of a folder of geam's own, not $(setting GEAM_STATE)"
+  printf '%s' "$dir"
+}
+# a hook never fails Claude's turn
+STATE_ROOT=$(state_root) || { [ "${1:-}" != hook ] || exit 0; exit 1; }
 
 repo_root() { git rev-parse --show-toplevel 2>/dev/null || die "not inside a git repository"; }
 key_for() { printf '%s' "$1" | sha1sum | cut -c1-12; }
@@ -323,22 +342,33 @@ reviews_network() {
   done
 }
 
-# Whether the list server $1 runs, from the image in use, published at $2 (<address>:<port>)
-list_server_runs() {
-  [ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$1" 2>/dev/null)" = \
-    "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) $2" ]
-}
-
-# ---- The open reviews on this machine. One list server (src/server/desk.ts) on 127.0.0.1 gives a review's page its
-# Reviews menu and `geam list` its page. Its container and docker network are named after the state folder, so
-# another state folder has its own. $LIST_DIR holds its token and its port, which are kept; each running review gets
-# the port in a file `list` of its own state folder, where its page looks.
+# ---- The open reviews. One list server per state folder (src/server/list.ts), named after it, so another state folder
+# has its own. On 127.0.0.1 it gives a review's page its Reviews menu and `geam list` its page; while phone access is on
+# it is published on the address GEAM_LISTEN names too, for the phones (below). $LIST_DIR holds its token and its port
+# here, which are kept; each running review gets the port in a file `list` of its own state folder, where its page looks.
 LIST_DIR="$STATE_ROOT/list"
 list_name() { echo "geam-list-$(key_for "$STATE_ROOT")"; }
 list_url() { echo "http://127.0.0.1:$(cat "$LIST_DIR/port")/?t=$(cat "$LIST_DIR/token")"; }
 
-# The list server, running: left alone when it is, else started (anew). One geam at a time does this.
+# The list server $1, started, at port $2 here and, when given, at $3 (<address>:<port>) for the phones
+list_run() {
+  local how=(--rm)
+  # with phone access it comes back after a reboot
+  [ -z "$3" ] || how=(--restart unless-stopped -p "$3:7778" --mount "type=bind,src=$PHONE_DIR,dst=/state")
+  docker rm -f "$1" >/dev/null 2>&1 || true
+  docker run -d --init --name "$1" --user "$(id -u):$(id -g)" --network "$1" -p "127.0.0.1:$2:7777" "${how[@]}" \
+    --mount "type=bind,src=$STATE_ROOT,dst=/reviews,readonly" \
+    --entrypoint bun "$IMAGE" run /app/src/server/list.ts >/dev/null && return
+  docker rm -f "$1" >/dev/null 2>&1 || true
+  return 1
+}
+
+# The list server, running, from the image in use, at its addresses: left alone when it is, else started (anew). One
+# geam at a time does this. PHONE_UP says whether the phones reach it; when they cannot, the list here still runs.
+PHONE_UP=""
 list_server() {
+  local s=0
+  PHONE_UP=""
   mkdir -p "$LIST_DIR"
   (
     flock -w 30 9 2>/dev/null || true
@@ -346,43 +376,79 @@ list_server() {
     [ -s "$LIST_DIR/token" ] || (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$LIST_DIR/token")
     port=$(cat "$LIST_DIR/port" 2>/dev/null || echo 47901) # beside the reviews' own (47100-47899) and the phone's
     [[ $port =~ ^[0-9]+$ ]] || port=47901
-    if ! reviews_network "$name"; then exit 1; fi
-    if ! list_server_runs "$name" "127.0.0.1:$port"; then
+    phone="" bad=""
+    if [ -f "$PHONE_DIR/origin" ]; then
+      phone=$(cat "$PHONE_DIR/origin")
+      phone=${phone#http://}
+      if ! is_ipv4 "${phone%:*}" || ! [[ ${phone##*:} =~ ^[0-9]+$ ]]; then
+        echo "geam: the phone's address ($(cat "$PHONE_DIR/origin")) is damaged; run geam phone again" >&2
+        phone="" bad=1
+      fi
+    fi
+    reviews_network "$name" || exit 1
+    # image and addresses as they should be?
+    if [ "$(docker inspect -f '{{.State.Running}} {{.Image}}{{range .HostConfig.PortBindings}}{{range .}} {{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$name" 2>/dev/null)" != \
+      "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) 127.0.0.1:$port${phone:+ $phone}" ]; then
       docker rm -f "$name" >/dev/null 2>&1 || true
+      old_phone_server_off
       while port_busy "$port"; do port=$((port + 1)); done
-      docker run -d --rm --init --name "$name" --user "$(id -u):$(id -g)" --network "$name" \
-        -p "127.0.0.1:$port:$port" -e GEAM_PORT="$port" -e GEAM_REVIEWS=/reviews \
-        --mount "type=bind,src=$STATE_ROOT,dst=/reviews,readonly" \
-        --entrypoint bun "$IMAGE" run /app/src/server/desk.ts >/dev/null || { docker rm -f "$name" >/dev/null 2>&1; exit 1; }
+      if ! list_run "$name" "$port" "$phone"; then
+        [ -n "$phone" ] && list_run "$name" "$port" "" || exit 1
+        echo "geam: could not listen on $phone. Is GEAM_LISTEN an address of this machine? When something else has the port, pick another with GEAM_PHONE_PORT" >&2
+        bad=1
+      fi
       echo "$port" > "$LIST_DIR/port"
     fi
     for n in $(docker ps --filter "name=^geam-[0-9a-f]{12}$" --format '{{.Names}}'); do
       [ ! -d "$STATE_ROOT/${n#geam-}" ] || echo "$port" > "$STATE_ROOT/${n#geam-}/list"
     done
-  ) 9> "$LIST_DIR/lock" && return
-  echo "geam: could not start the list of open reviews" >&2
+    [ -z "$bad" ] || exit 3
+  ) 9> "$LIST_DIR/lock" || s=$?
+  if [ "$s" = 0 ]; then
+    if [ -f "$PHONE_DIR/origin" ]; then PHONE_UP=1; fi
+  elif [ "$s" != 3 ]; then
+    echo "geam: could not start the list of open reviews" >&2
+    return 1
+  fi
+}
+
+# The first builds with geam phone had a server and a docker network for the phones alone, both named geam-phone: this
+# state folder's go, as they hold the address.
+old_phone_server_off() {
+  local n
+  [ "$(docker inspect -f '{{range .HostConfig.Mounts}}{{if eq .Target "/reviews"}}{{.Source}}{{end}}{{end}}' geam-phone 2>/dev/null)" = "$STATE_ROOT" ] || return 0
+  docker rm -f geam-phone >/dev/null 2>&1 || true
+  for n in $(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' geam-phone 2>/dev/null || true); do
+    docker network disconnect -f geam-phone "$n" >/dev/null 2>&1 || true
+  done
+  docker network rm geam-phone >/dev/null 2>&1 || true
+}
+
+# Wait until a server answers at $1
+answers() {
+  for _ in $(seq 1 50); do
+    curl -sf --noproxy '*' -o /dev/null --max-time 5 "$1/vs/loader.js" && return
+    sleep 0.2
+  done
+  echo "geam: the list server does not answer at $1 (docker logs $(list_name))" >&2
   return 1
 }
 
 cmd_list() {
   local url
   need_image
-  list_server || exit 1
+  list_server || return 1
   url=$(list_url)
-  for _ in $(seq 1 50); do
-    curl -sf --noproxy '*' -o /dev/null --max-time 5 "${url%%\?*}vs/loader.js" && break
-    sleep 0.2
-  done
+  answers "${url%%/\?*}" || return 1
   echo "geam: the open reviews:"
   echo "$url"
   open_window "$url"
 }
 
-# ---- The reviews on your phone. One list server (src/server/hub.ts, the container geam-phone) shows the open
-# reviews and passes a paired phone on to them. Docker publishes it on the one address of this machine that
-# GEAM_LISTEN names, and nowhere else: http://<address>:<port>. It reaches the reviews over a docker network of
-# their own (geam-phone too). $PHONE_DIR holds the port, which is kept, so the address stays; and while phone access
-# is on `origin`, the address: the list server answers to it alone.
+# ---- The reviews on your phone: the list server (above) also shows the open reviews at http://<address>:<port>, the
+# one address of this machine that GEAM_LISTEN names, and passes a paired phone on to them. $PHONE_DIR holds the port,
+# which is kept, so the address stays; the paired phones; and while phone access is on `origin`, the address: the
+# server answers to it alone.
 PHONE_DIR="$STATE_ROOT/phone"
 
 is_ipv4() {
@@ -390,50 +456,16 @@ is_ipv4() {
   [[ $1 =~ ^$n\.$n\.$n\.$n$ ]]
 }
 
-# Phone access off: the list server goes and the phones' cookies are forgotten. Quiet when it was not on.
+# Phone access off: the list server ends, its connections with it, and the phones' cookies are forgotten. Quiet when it
+# was not on.
 phone_off() {
-  local origin n
+  local origin
   [ -f "$PHONE_DIR/origin" ] || return 0
   origin=$(cat "$PHONE_DIR/origin")
   rm -f "$PHONE_DIR/origin" "$PHONE_DIR/devices.json" "$PHONE_DIR/pairing.json"
-  docker rm -f geam-phone >/dev/null 2>&1 || true
-  for n in $(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' geam-phone 2>/dev/null || true); do
-    docker network disconnect -f geam-phone "$n" >/dev/null 2>&1 || true
-  done
-  docker network rm geam-phone >/dev/null 2>&1 || true
+  docker rm -f "$(list_name)" >/dev/null 2>&1 || true
+  old_phone_server_off
   echo "geam: phone access is off ($origin)"
-}
-
-# The list server, running, from the image in use, at the saved address, let through to the reviews that run: left
-# alone when it is, else started (anew)
-phone_hub() {
-  local origin ip port
-  origin=$(cat "$PHONE_DIR/origin")
-  port=${origin##*:}
-  ip=${origin#http://}
-  ip=${ip%":$port"}
-  if ! is_ipv4 "$ip" || ! [[ $port =~ ^[0-9]+$ ]]; then
-    echo "geam: the phone's address ($origin) is damaged; run geam phone again" >&2
-    return 1
-  fi
-  reviews_network geam-phone || return 1
-  list_server_runs geam-phone "$ip:$port" && return
-  docker rm -f geam-phone >/dev/null 2>&1 || true
-  # it comes back after a reboot
-  if ! docker run -d --init --restart unless-stopped --name geam-phone --user "$(id -u):$(id -g)" --network geam-phone \
-    -p "$ip:$port:$port" -e GEAM_PORT="$port" -e GEAM_REVIEWS=/reviews -e GEAM_STATE=/state \
-    --mount "type=bind,src=$STATE_ROOT,dst=/reviews,readonly" --mount "type=bind,src=$PHONE_DIR,dst=/state" \
-    --entrypoint bun "$IMAGE" run /app/src/server/hub.ts >/dev/null; then
-    docker rm -f geam-phone >/dev/null 2>&1 || true
-    echo "geam: could not listen on $ip:$port. Is GEAM_LISTEN an address of this machine? When something else has the port, pick another with GEAM_PHONE_PORT" >&2
-    return 1
-  fi
-  for _ in $(seq 1 50); do
-    curl -sf --noproxy '*' -o /dev/null --max-time 5 "$origin/vs/loader.js" && return
-    sleep 0.2
-  done
-  echo "geam: the phone's list server does not answer (docker logs geam-phone)" >&2
-  return 1
 }
 
 # While phone access is on, its link on a line of its own, to tap in the phone's terminal: until a phone is paired
@@ -441,17 +473,17 @@ phone_hub() {
 phone_link() {
   local link
   if [ -s "$PHONE_DIR/devices.json" ] && [ "${1:-}" != --pair ]; then link="$(cat "$PHONE_DIR/origin")/"
-  else link=$(docker exec geam-phone bun run /app/src/cli.ts pair) || return 1; fi
+  else link=$(docker exec "$(list_name)" bun run /app/src/cli.ts pair) || return 1; fi
   # listening on every address: the link names one of them
   if [[ $link == http://0.0.0.0:* ]]; then link="http://$(hostname -I | awk '{print $1}')${link#http://0.0.0.0}"; fi
   echo "geam: on your phone:"
   echo "$link"
 }
 
-# The same for geam start and geam open: nothing while phone access is off
+# The same for geam start and geam open, after list_server: nothing while phone access is off
 phone_show() {
-  [ -f "$PHONE_DIR/origin" ] || return 0
-  phone_hub && phone_link
+  [ -n "$PHONE_UP" ] || return 0
+  answers "$(cat "$PHONE_DIR/origin")" && phone_link
 }
 
 cmd_phone() {
@@ -461,6 +493,7 @@ cmd_phone() {
     --off)
       [ -f "$PHONE_DIR/origin" ] || { echo "geam: phone access is not on"; return; }
       phone_off
+      list_server || true # the list on this machine stays
       return ;;
     *) die "usage: geam phone [--pair | --off]" ;;
   esac
@@ -476,13 +509,15 @@ cmd_phone() {
   need_image
   [ -f "$PHONE_DIR/origin" ] && was=$(cat "$PHONE_DIR/origin")
   printf '%s\n' "http://$ip:$port" > "$PHONE_DIR/origin"
-  if ! phone_hub; then
-    # a phone that is paired stays so when this fails
+  list_server || true
+  if [ -z "$PHONE_UP" ] || ! answers "http://$ip:$port"; then
+    # as it was: a phone that is paired stays so, and the list on this machine too
     if [ -n "$was" ]; then printf '%s\n' "$was" > "$PHONE_DIR/origin"; else phone_off >/dev/null; fi
+    list_server || true
     exit 1
   fi
   echo "$port" > "$PHONE_DIR/port"
-  phone_link "$@" || die "no link for the phone (docker logs geam-phone)"
+  phone_link "$@" || die "no link for the phone (docker logs $(list_name))"
   echo "geam: it shows the open reviews. End it with geam phone --off"
 }
 

@@ -186,7 +186,7 @@ describe("geam list", () => {
     const m = machine();
     const r = await m.run(["list"], { GEAM_NO_WINDOW: "" }, m.home); // from any folder
     expect([r.code, r.err, r.starts.length]).toEqual([0, "", 1]);
-    const [, port] = / -p 127\.0\.0\.1:(\d+):\1 /.exec(r.starts[0])!;
+    const [, port] = / -p 127\.0\.0\.1:(\d+):7777 /.exec(r.starts[0])!;
     expect([...r.starts[0].matchAll(/ (?:-p|--publish)[ =]/g)].length).toBe(1);
     expect(Number(port)).toBeGreaterThan(47900);
     const token = readFileSync(join(m.root, "list/token"), "utf8");

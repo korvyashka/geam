@@ -221,11 +221,13 @@ describe("bin/geam", () => {
     const code = script.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
     const published = [...code.matchAll(/\s(?:-p|--publish)[ =]"?([^"\s]+:[^"\s]+)/g)].map((m) => m[1]);
     expect(code).not.toMatch(/\s(-P|--publish-all)\s/);
-    expect(published.sort()).toEqual(["$ip:$port:$port", "127.0.0.1:$port:$port", "127.0.0.1:$port:7777"]);
-    const hub = code.slice(code.indexOf("phone_hub() {"), code.indexOf("phone_link() {"));
-    expect(hub).not.toContain("--network host");
-    expect(hub.indexOf('is_ipv4 "$ip"')).toBeGreaterThan(0);
-    expect(hub.indexOf('is_ipv4 "$ip"')).toBeLessThan(hub.indexOf("docker run"));
+    expect(published.sort()).toEqual(["$3:7778", "127.0.0.1:$2:7777", "127.0.0.1:$port:7777"]);
+    expect(code.slice(code.indexOf("list_run() {"), code.indexOf("list_server() {"))).not.toContain("--network host");
+    // what it publishes on was checked: read from the state folder, then the address, then the start
+    const server = code.slice(code.indexOf("list_server() {"), code.indexOf("answers() {"));
+    const checked = server.indexOf('is_ipv4 "${phone%:*}"');
+    expect(checked).toBeGreaterThan(server.indexOf('phone=$(cat "$PHONE_DIR/origin")'));
+    expect(checked).toBeLessThan(server.indexOf("list_run "));
   });
 
   test("the token file is the user's alone", () => {

@@ -1,7 +1,7 @@
 // bin/geam on the host side of the hooks: `geam hook prompt|stop` with the hook's JSON on stdin, a fake
 // STATE_ROOT and a fake `docker` on PATH that logs every call (and runs the real cli for `docker exec`).
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -329,4 +329,76 @@ test("geam start without a messaging socket passes none (questions then need her
   expect(r.err).toBe("");
   const run = dockerCalls().filter((c) => c.startsWith("run ")).at(-1)!;
   expect(run).not.toContain("GEAM_MESSAGING");
+});
+
+describe("GEAM_STATE, the folder of geam's state", () => {
+  const repo = join(tmp, "state-repo");
+  Bun.spawnSync(["git", "init", "-q", repo]);
+  const key = new Bun.CryptoHasher("sha1").update(realpathSync(repo)).digest("hex").slice(0, 12);
+  const prompt = promptJson("s-state", `[geam review] T1:\nwhy?\n\ngeam: review ${key}, threads T1`);
+  /** A home of its own, with this config file (none when undefined), and geam run in the repo with it. */
+  function at(config?: string) {
+    const home = mkdtempSync(join(tmp, "home-"));
+    if (config !== undefined) {
+      mkdirSync(join(home, ".config/geam"), { recursive: true });
+      writeFileSync(join(home, ".config/geam/config"), config);
+    }
+    const env = { HOME: home, XDG_STATE_HOME: join(home, "xdg"), GEAM_NO_WINDOW: "1" };
+    rmSync(dockerLog, { force: true });
+    rmSync(running, { force: true });
+    return { home, old: join(home, "xdg/geam"), run: (args: string[], stdin = "", more: Record<string, string> = {}) => geam(args, stdin, { ...env, ...more }, repo) };
+  }
+  /** geam start and the three hooks keep everything in `root`. */
+  async function uses(m: ReturnType<typeof at>, root: string, env: Record<string, string> = {}) {
+    const s = await m.run(["start"], "", env);
+    expect([s.code, s.err]).toEqual([0, ""]);
+    expect(dockerCalls().find((c) => c.startsWith("run "))).toContain(`src=${root}/${key},dst=/state`);
+    expect(readFileSync(join(root, key, "repo"), "utf8").trim()).toBe(realpathSync(repo));
+    expect(await m.run(["hook", "prompt"], prompt, env)).toMatchObject({ code: 0, out: "", err: "" });
+    expect(readFileSync(join(root, "last-review"), "utf8")).toBe(`${key}\n`);
+    expect(readFileSync(join(root, "sessions/s-state"), "utf8")).toBe(`${key} T1\n`);
+    const tool = JSON.stringify({ session_id: "s-state", tool_name: "Read", tool_input: { file_path: "/a.py" } });
+    expect(await m.run(["hook", "tool"], tool, env)).toMatchObject({ code: 0, out: "", err: "" });
+    expect(existsSync(join(root, "sessions/s-state.tool"))).toBe(true);
+    // the review is not running any more: the stop hook drops what the session owed it
+    expect(await m.run(["hook", "stop"], stopJson("s-state"), env)).toMatchObject({ code: 0, out: "", err: "" });
+    expect(existsSync(join(root, "sessions/s-state"))).toBe(false);
+  }
+
+  test("from the config file: it is the root itself, for geam start and the hooks; ~ and $HOME expand", async () => {
+    for (const v of ["~/shared", "$HOME/shared", "${HOME}/shared/", '"~/shared"', undefined]) {
+      const m = at();
+      mkdirSync(join(m.home, ".config/geam"), { recursive: true });
+      writeFileSync(join(m.home, ".config/geam/config"), `# where\nGEAM_STATE=${v ?? join(m.home, "shared")}\n`);
+      await uses(m, join(m.home, "shared"));
+      expect([v, existsSync(m.old)]).toEqual([v, false]);
+    }
+  });
+
+  test("the environment beats the config file", async () => {
+    const m = at("GEAM_STATE=~/shared\n");
+    await uses(m, join(m.home, "mine"), { GEAM_STATE: join(m.home, "mine") });
+    expect(existsSync(join(m.home, "shared"))).toBe(false);
+  });
+
+  test("not set: $XDG_STATE_HOME/geam, else ~/.local/state/geam", async () => {
+    for (const config of [undefined, "GEAM_LISTEN=192.0.2.1\n", "GEAM_STATE=\n"]) {
+      const m = at(config);
+      await uses(m, m.old);
+    }
+    const m = at();
+    await uses(m, join(m.home, ".local/state/geam"), { XDG_STATE_HOME: "" });
+  });
+
+  // geam uninstall deletes the state folder: it must be one of geam's own
+  test("a relative path, / or the home folder itself is refused; a hook still never fails the turn", async () => {
+    for (const bad of ["shared", "./x", "~someone/x", "/", "//", "~", "$HOME/"]) {
+      const m = at(`GEAM_STATE=${bad}\n`);
+      const s = await m.run(["start"]);
+      expect([bad, s.code]).toEqual([bad, 1]);
+      expect(s.err).toContain("GEAM_STATE");
+      for (const h of ["prompt", "tool", "stop"]) expect(await m.run(["hook", h], prompt)).toMatchObject({ code: 0, out: "" });
+      expect([dockerCalls(), existsSync(m.old)]).toEqual([[], false]);
+    }
+  });
 });

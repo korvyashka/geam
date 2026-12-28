@@ -108,16 +108,3 @@ export function startHub(o: HubOptions) {
   });
   return { port: server.port as number, stop: () => void server.stop(true) };
 }
-
-if (import.meta.main) {
-  const env = process.env;
-  // in its container, on the docker network it shares with the reviews' containers
-  const hub = startHub({
-    port: Number(env.GEAM_PORT),
-    host: "0.0.0.0",
-    reviews: env.GEAM_REVIEWS ?? "/reviews",
-    stateDir: env.GEAM_STATE ?? "/state",
-    at: (key) => `geam-${key}:7777`,
-  });
-  console.log(`geam: the phone's list on :${hub.port}`);
-}

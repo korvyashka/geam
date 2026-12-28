@@ -26,31 +26,34 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 
 ## The list of open reviews
 
-A small server of its own (the container `geam-list-<state folder's key>`, published on `127.0.0.1` only) lists the
-open reviews for the page's Reviews menu and for `geam list`. It starts with a review and runs until a reboot or
-`geam uninstall`.
+One list server per state folder (the container `geam-list-<the folder's key>`) lists the open reviews: for the page's
+Reviews menu and `geam list`, published on `127.0.0.1` only, and while phone access is on, for the phones (next
+section). The two have a port each and share no way in: a paired phone's cookie opens nothing here, and what opens
+the list here opens nothing on the phones' address. It starts with a review and runs until a reboot or
+`geam uninstall`; with phone access on it comes back after a reboot.
 
-- **Who gets in.** It needs its own token (random, in `~/.local/state/geam/list/token`, mode 600), or the cookie of any review: a browser
-  that has one has shown that review's token. Everything else is `401`, with no data.
+- **Who gets in.** It needs its own token (random, in `~/.local/state/geam/list/token`, mode 600), or the cookie of any
+  review: a browser that has one has shown that review's token. Everything else is `401`, with no data.
 - **Other pages on `127.0.0.1`** get those cookies sent along too, so an `Origin` that is not the list's own is refused
   (403). One exception: the list's data may be read by the page of a review that is running, checked by its port.
 - **What it says**: each review's repo, folder, branch and number of open comments. No token is in it: a click goes
   through the list server (`/go/<key>`), which sends the browser on to that review's address. A page may ask only
   this one port besides its own server (`connect-src`).
-- Like the phone's, it reaches the reviews over a docker network that holds only them, has geam's state folder mounted
-  read-only, answers to `127.0.0.1` and `localhost` alone, and sends a review's token only to what proves that it has it.
+- It reaches the reviews over a docker network, named as it is, that holds only them, and has geam's state folder,
+  tokens included, mounted read-only (but for the phones' own part, while phone access is on). It answers to
+  `127.0.0.1` and `localhost` alone, and sends a review's token only to what proves that it has it.
 
 ## On your phone
 
 `geam phone` is off until you, or Claude when you ask, run it, and it needs `GEAM_LISTEN`: one IPv4 address of this
-machine, from the environment or `~/.config/geam/config` (read as text, never run). It starts one more container,
-`geam-phone`: a list server that shows the open reviews and passes a paired phone on to them. Docker publishes its
-port on that address and on no other: `http://192.0.2.1:47900/`, say. The address stays.
+machine, from the environment or `~/.config/geam/config` (read as text, never run). The list server's
+other port shows the open reviews and passes a paired phone on to them; Docker publishes it on that address and on no
+other: `http://192.0.2.1:47900/`, say. The address stays.
 
 **Who can reach it.** Every device that can reach that address: so give one that only your own devices reach, for
-example a VPN address. Nothing of geam's listens on any other address: the reviews are published on `127.0.0.1`, the
-list on `GEAM_LISTEN`. geam never picks an address itself. `0.0.0.0`, every network this machine is on, works only when
-you write exactly that, and geam warns each time you run `geam phone`.
+example a VPN address. Nothing of geam's listens on any other address: the reviews and this machine's own list are
+published on `127.0.0.1`, the phones' on `GEAM_LISTEN`. geam never picks an address itself. `0.0.0.0`,
+every network this machine is on, works only when you write exactly that, and geam warns each time you run `geam phone`.
 
 **Plain http.** geam adds no encryption of its own. On a VPN address the VPN encrypts what travels. On a plain LAN
 address, whoever can read that network's traffic can read the reviews, and the cookie that opens them.
@@ -71,8 +74,8 @@ anything else is refused (403). The page's policy names that address only. A rev
 `127.0.0.1` and `localhost` alone. Before the list server sends a review's token on, what answers in its place must prove
 that it has the token already.
 
-**When it ends.** `geam phone --off` removes the list server, open connections included, and forgets the paired
-phones, so their cookies are worth nothing. Until then it stays on, over reboots too; `geam stop` ends a review, not
+**When it ends.** `geam phone --off` ends the list server, open connections included, starts it again without that
+address, and forgets the paired phones, so their cookies are worth nothing. Until then it stays on, over reboots too; `geam stop` ends a review, not
 phone access.
 
 **Known and accepted.**
@@ -81,8 +84,6 @@ phone access.
 - Linux takes a packet for any of its own addresses on any interface. Someone on another network of this machine who
   routes that address to it on purpose may so reach the port, and then finds what an unpaired device finds: `401`.
 - Programs and containers on this machine can reach the port as well, and find the same.
-- The list server reaches the reviews over a docker network, `geam-phone`, that holds only them, and has geam's state
-  folder, tokens included, mounted read-only.
 
 ## Prompt injection
 

@@ -328,16 +328,19 @@ function here(): Nav | null {
   return { path: state.current.path, line: ed.getVisibleRanges()[0]?.startLineNumber };
 }
 
+/** Counts the files asked for: what arrives for an earlier one than the last is not shown any more. */
+let asked = 0;
+/** The last file asked for, on its way or shown. */
+let opening: Promise<void> = Promise.resolve();
+
 /** Show a file (its diff when it changed); if it cannot be shown, say why instead of doing nothing. */
-async function open_(nav: Nav, push = true) {
-  try {
-    await show(nav, push);
-  } catch (e) {
-    toast(`Could not open ${nav.path}: ${(e as Error).message}`, true);
-  }
+function open_(nav: Nav, push = true): Promise<void> {
+  const mine = ++asked;
+  return (opening = show(nav, push, () => mine === asked).catch((e) => toast(`Could not open ${nav.path}: ${(e as Error).message}`, true)));
 }
 
-async function show(nav: Nav, push: boolean) {
+/** `ready` is asked once the file's text is here, just before it is shown: false leaves everything as it is. */
+async function show(nav: Nav, push: boolean, ready: () => boolean) {
   hideSelButton();
   if (push) showDrawer(false);
   if (push && state.current) {
@@ -345,10 +348,12 @@ async function show(nav: Nav, push: boolean) {
     state.forward = [];
   }
   const f = state.files.find((x) => x.path === nav.path);
-  if (f && !f.binary && f.status === "A") await showWhole(f, "new");
-  else if (f && !f.binary && f.status === "D") await showWhole(f, "old");
-  else if (f && !f.binary) await showDiff(f);
-  else await showCode(nav.path);
+  const done =
+    f && !f.binary && f.status === "A" ? await showWhole(f, "new", ready)
+    : f && !f.binary && f.status === "D" ? await showWhole(f, "old", ready)
+    : f && !f.binary ? await showDiff(f, ready)
+    : await showCode(nav.path, ready);
+  if (!done) return;
   if (nav.line) {
     const ed = state.current!.kind === "diff" ? diffEditor.getModifiedEditor() : codeEditor;
     const end = Math.max(nav.line, nav.endLine ?? nav.line);
@@ -602,12 +607,17 @@ function showTyping() {
   const ta = typingBox();
   const editor = ta && editorsInView().find((v) => v.editor.getDomNode().contains(ta))?.editor;
   if (!editor || !document.documentElement.classList.contains("typing")) return;
-  const view = editor.getDomNode().getBoundingClientRect();
-  const box = ta.getBoundingClientRect();
-  const end = (ta.parentElement ?? ta).getBoundingClientRect().bottom;
-  let dy = Math.max(0, end + 6 - view.bottom);
-  if (box.top - dy < view.top + 6) dy = box.top - view.top - 6;
-  if (Math.abs(dy) >= 1) scrollEditor(editor, editor.getScrollTop() + dy);
+  // Where they are in the editor's scroll, not on screen: after a scroll Monaco moves them only at the next draw, and
+  // this may run again before it.
+  const zone = [...zoneMap(editor).values()].find((e) => e.dom.contains(ta));
+  const at = zone && zoneSpan(editor, zone);
+  const drawn = zone?.dom.getBoundingClientRect();
+  if (!at || !drawn?.height) return;
+  const start = at.top + ta.getBoundingClientRect().top - drawn.top;
+  const end = at.top + (ta.parentElement ?? ta).getBoundingClientRect().bottom - drawn.top;
+  const from = editor.getScrollTop();
+  const to = Math.min(Math.max(from, end + 6 - editor.getDomNode().getBoundingClientRect().height), start - 6);
+  if (Math.abs(to - from) >= 1) scrollEditor(editor, to);
 }
 window.visualViewport?.addEventListener("resize", fitKeyboard);
 window.visualViewport?.addEventListener("scroll", fitKeyboard);
@@ -624,9 +634,10 @@ function applyFont() {
   for (const ed of [diffEditor, codeEditor]) ed?.updateOptions({ fontSize });
 }
 
-async function showDiff(f: ChangedFile) {
+async function showDiff(f: ChangedFile, ready: () => boolean) {
   const q = `path=${encodeURIComponent(f.path)}${f.oldPath ? `&oldPath=${encodeURIComponent(f.oldPath)}` : ""}`;
   const c = await api(`/api/content?${q}`);
+  if (!ready()) return false;
   const original = upsertModel(baseUri(f.oldPath ?? f.path), c.old, f.path);
   const modified = upsertModel(fileUri(f.path), c.new, f.path);
   if (state.current?.kind !== "diff" || diffEditor.getModel()?.modified !== modified) diffEditor.setModel({ original, modified });
@@ -637,6 +648,7 @@ async function showDiff(f: ChangedFile) {
   $("#filename").textContent = f.oldPath ? `${f.oldPath} → ${f.path}` : f.path;
   $("#filestat").innerHTML = `<span class="num"><span class="a">+${f.additions}</span> <span class="d">−${f.deletions}</span></span>`;
   renderThreads();
+  return true;
 }
 
 /** The lines changed since the file was ticked Viewed (the server's since): a thin bar beside their numbers. */
@@ -653,8 +665,9 @@ function markSince(editor: any, ranges: [number, number][] = []) {
 
 /** A new or deleted file, as GitHub shows it: one column, every line marked added (or removed). */
 const wholeDecos = new WeakMap<any, any>();
-async function showWhole(f: ChangedFile, side: Side) {
+async function showWhole(f: ChangedFile, side: Side, ready: () => boolean) {
   const c = await api(`/api/content?path=${encodeURIComponent(f.path)}`);
+  if (!ready()) return false;
   const m = side === "new" ? upsertModel(fileUri(f.path), c.new, f.path) : upsertModel(baseUri(f.path), c.old, f.path);
   codeEditor.setModel(m);
   markSince(codeEditor, side === "new" ? c.since : []);
@@ -674,12 +687,14 @@ async function showWhole(f: ChangedFile, side: Side) {
     ]),
   );
   renderThreads();
+  return true;
 }
 
-async function showCode(path: string) {
+async function showCode(path: string, ready: () => boolean) {
+  const m = await fileModel(path);
+  if (!ready()) return false;
   wholeDecos.get(codeEditor)?.clear();
   markSince(codeEditor, []);
-  const m = await fileModel(path);
   codeEditor.setModel(m);
   state.current = { kind: "code", path, side: "new" };
   diffHost.style.display = "none";
@@ -687,6 +702,7 @@ async function showCode(path: string) {
   $("#filename").textContent = shown(path);
   $("#filestat").textContent = path.startsWith("/") ? "(installed package, read-only)" : "(unchanged)";
   renderThreads();
+  return true;
 }
 
 // ---------- threads under the line ----------
@@ -1639,13 +1655,29 @@ async function refresh() {
   treeLoad = null;
   loadTree().catch(() => {});
   renderFiles();
+  // a file that was asked for comes first; one asked for while this one's text is fetched wins, and is fresh itself
+  await opening;
   if (!state.current) return;
-  const ed = state.current.kind === "diff" ? diffEditor : codeEditor;
-  const view = ed.saveViewState();
-  const focus = draftFocus(); // swapping the models drops the zones, and the caret with them
-  await open_({ path: state.current.path }, false);
-  ed.restoreViewState(view);
-  restoreFocus(focus);
+  const at = asked;
+  let restore = () => {};
+  const ready = () => {
+    if (at !== asked) return false;
+    // as it is now, not as it was before the fetch: you may have scrolled or moved the cursor meanwhile
+    const ed = state.current!.kind === "diff" ? diffEditor : codeEditor;
+    const view = ed.saveViewState();
+    const focus = draftFocus(); // swapping the models drops the zones, and the caret with them
+    restore = () => {
+      ed.restoreViewState(view);
+      restoreFocus(focus);
+    };
+    return true;
+  };
+  try {
+    await show({ path: state.current.path }, false, ready);
+  } catch (e) {
+    toast(`Could not open ${state.current.path}: ${(e as Error).message}`, true);
+  }
+  restore();
 }
 
 // Monaco cancels a pending lookup (hover, definition) when the file is switched; that is not an error.

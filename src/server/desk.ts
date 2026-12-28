@@ -79,14 +79,3 @@ export function startDesk(o: DeskOptions) {
   });
   return { port: server.port as number, stop: () => void server.stop(true) };
 }
-
-if (import.meta.main) {
-  // in its container, on the docker network it shares with the reviews' containers
-  const desk = startDesk({
-    port: Number(process.env.GEAM_PORT),
-    host: "0.0.0.0",
-    reviews: process.env.GEAM_REVIEWS ?? "/reviews",
-    at: (key) => `geam-${key}:7777`,
-  });
-  console.log(`geam: the list of open reviews on :${desk.port}`);
-}
