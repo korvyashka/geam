@@ -239,6 +239,104 @@ export function offlineTests(o: { phone: boolean; origin: string; code: string }
     expect((await threadsOf(request, A)).flatMap((t) => t.messages).filter((m) => [text, lost].includes(m.text)).map((m) => m.text)).toEqual([text]);
   });
 
+  test("typed offline, sent once back online: goes out exactly once, however often it is tapped", async ({ page, context, request }) => {
+    const id = await comment(request, A, "pkg/util.py", 2, "why hello?");
+    await open(page, A);
+    await pick(page, "util.py");
+    await kept(page, A.key);
+    await context.setOffline(true);
+    await expect(banner(page)).toHaveText(NO_NET);
+    const text = `once back ${Date.now()}`;
+    const ta = box(page, id).locator(".reply textarea");
+    const send = box(page, id).locator('[data-act="send"]');
+    await ta.fill(text);
+    await expect(send).toBeDisabled();
+    await context.setOffline(false);
+    await expect(send).toBeEnabled({ timeout: 15_000 });
+    await expect(ta).toHaveValue(text);
+    let posts = 0;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    await page.route(/\/messages$/, async (r) => (posts++, await gate, r.continue()));
+    await page.waitForTimeout(300);
+    await (o.phone ? send.tap() : send.click());
+    await expect(send).toHaveText("Sending…");
+    const at = (await send.boundingBox())!;
+    for (let i = 0; i < 2; i++) await (o.phone ? page.touchscreen.tap(at.x + 20, at.y + 10) : page.mouse.click(at.x + 20, at.y + 10));
+    await ta.press("Control+Enter");
+    release();
+    await expect(ta).toHaveValue("");
+    await expect(box(page, id).locator(".msg.you", { hasText: text })).toHaveCount(1);
+    await page.waitForTimeout(500);
+    expect(posts).toBe(1);
+    expect((await threadsOf(request, A)).flatMap((t) => t.messages).filter((m) => m.text === text)).toHaveLength(1);
+    expect(prompts().split(text)).toHaveLength(2);
+  });
+
+  test("sent as the network goes, and it arrives late: sending the draft again is the same send", async ({ page, context, request }) => {
+    const id = await comment(request, A, "pkg/util.py", 2, "why hello?");
+    await open(page, A);
+    await pick(page, "util.py");
+    await kept(page, A.key);
+    const text = `late ${Date.now()}`;
+    const ta = box(page, id).locator(".reply textarea");
+    const send = box(page, id).locator('[data-act="send"]');
+    const bodies: any[] = [];
+    // the first one hangs, as on a dead connection
+    await page.route(/\/messages$/, (r) => (bodies.push(r.request().postDataJSON()) === 1 ? undefined : r.continue()));
+    await ta.fill(text);
+    await page.waitForTimeout(300);
+    await (o.phone ? send.tap() : send.click());
+    await expect(send).toHaveText("Sending…");
+    await context.setOffline(true);
+    await expect(banner(page)).toHaveText(NO_NET);
+    // given up, and off for want of the network: not on again because the send ended
+    await expect(send).toHaveText("Send to Claude");
+    await expect(send).toBeDisabled();
+    await expect(send).toHaveAttribute("title", NO_NET);
+    await context.setOffline(false);
+    await expect(send).toBeEnabled({ timeout: 15_000 });
+    await expect(ta).toHaveValue(text);
+    await request.post(`${A.at}/api/threads/${id}/messages`, { headers: A.headers, data: bodies[0] });
+    await expect(box(page, id).locator(".msg.you", { hasText: text })).toHaveCount(1);
+    await expect(ta).toHaveValue(text);
+    await page.waitForTimeout(300);
+    await (o.phone ? send.tap() : send.click());
+    await expect(ta).toHaveValue("");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].sendId).toBe(bodies[0].sendId);
+    expect((await threadsOf(request, A)).flatMap((t) => t.messages).filter((m) => m.text === text)).toHaveLength(1);
+    expect(prompts().split(text)).toHaveLength(2);
+  });
+
+  test("a send under way in one review does not hold up the same thread id in another", async ({ page, request }) => {
+    const a = await comment(request, A, "pkg/util.py", 2, "of the first");
+    const b = await comment(request, B, "pkg/util.py", 2, "of the second");
+    expect(b).toBe(a);
+    await open(page, A);
+    await pick(page, "util.py");
+    await page.route(new RegExp(`${A.key}/.*/messages$`), () => {}); // no answer
+    await box(page, a).locator(".reply textarea").fill("on its way");
+    await page.waitForTimeout(300);
+    const send = box(page, a).locator('[data-act="send"]');
+    await (o.phone ? send.tap() : send.click());
+    await expect(send).toHaveText("Sending…");
+    await page.goBack();
+    await press(page, `#home a[href="/r/${B.key}/"]`);
+    await expect(page.locator("#branch")).toBeAttached();
+    await expect.poll(() => page.evaluate(() => (window as any).geam.state.repo), { timeout: 10_000 }).toBe("/work/repo2");
+    await pick(page, "util.py");
+    await expect(box(page, b)).toContainText("of the second");
+    await expect(send).toHaveText("Send to Claude");
+    await expect(send).toBeEnabled();
+    await expect(box(page, b).locator(".reply textarea")).toBeEditable();
+    // back in the first, the text is still there to send
+    await page.goBack();
+    await press(page, `#home a[href="/r/${A.key}/"]`);
+    await expect(box(page, a).locator(".reply textarea")).toHaveValue("on its way");
+    await expect(send).toBeEnabled();
+  });
+
   test("the network goes without a word, and the browser says it is online: noticed all the same", async ({ page }) => {
     await open(page, A);
     await kept(page, A.key);

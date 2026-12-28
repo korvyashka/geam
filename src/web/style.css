@@ -75,6 +75,7 @@ body.claude-answering #mascot .walk { display: block; }
 .pill.bad { color: var(--del); border-color: color-mix(in srgb, var(--del) 45%, transparent); }
 .pill.bad::before { background: var(--del); }
 #finish { background: var(--primary); color: var(--primary-text); border: 1px solid transparent; border-radius: 8px; height: 28px; padding: 0 14px; cursor: pointer; font-size: 12px; font-weight: 600; box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 35%, transparent); }
+#finish:disabled { opacity: .55; cursor: default; }
 #finish:hover { filter: brightness(1.1); }
 
 /* ---------- without the network (app.ts, renderNet) ---------- */
@@ -84,7 +85,6 @@ body.claude-answering #mascot .walk { display: block; }
 .phone.no-net #filebar { height: var(--bar); padding-top: 0; }
 .no-net .geam-thread .reply .actions::before { content: var(--net); flex: 1 0 100%; color: var(--del); font-size: 12px; }
 .no-net #session { opacity: .4; }
-.geam-thread button:disabled, #finish:disabled { opacity: .45; cursor: default; }
 /* the list of open reviews as a page, on a phone: as the list server draws it (reviews.ts), in the page's colours */
 #home { position: fixed; inset: var(--net-height, 0) 0 0; z-index: 96; overflow: auto; background: var(--bg); font-size: 17px; line-height: 1.4; padding: 1rem max(1rem, calc(50vw - 20rem)); }
 #home h1 { font-size: 1.3rem; }
@@ -188,6 +188,8 @@ body.claude-answering #mascot .walk { display: block; }
 .geam-thread button:hover { border-color: var(--accent); }
 .geam-thread button.primary { background: var(--primary); border-color: transparent; color: var(--primary-text); font-weight: 600; }
 .geam-thread button.primary:hover { filter: brightness(1.1); }
+.geam-thread button:disabled { opacity: .55; }
+.geam-thread .actions.sending button:disabled { pointer-events: none; } /* a tap there must not take the caret, and the keyboard with it */
 .geam-thread button.quiet { color: var(--muted); background: transparent; }
 .geam-thread button.quiet:hover { color: var(--del); border-color: var(--del); }
 .geam-thread button.link { background: none; border: none; color: var(--muted); font-size: 11px; margin-left: auto; padding: 0; font-weight: 400; }
