@@ -8,6 +8,7 @@ import { finishPrompt, questionPrompt } from "./prompt";
 import { PythonLsp } from "./lsp";
 import { ThreadStore, type Thread } from "./threads";
 import { FixTracker } from "./fix";
+import { SendLog, type Sent } from "./sends";
 import { changedSince, fingerprint, ViewedStore } from "./viewed";
 import { cookieName, HERE, policy, publicFile, secured } from "./page";
 import { proof } from "./phone";
@@ -74,6 +75,7 @@ export async function startServer(o: Options) {
   const viewed = new ViewedStore(join(o.stateDir, "viewed.json"));
   // what the working tree looked like when each question was sent, for the answer's fix
   const fixes = new FixTracker(repo, join(o.stateDir, "fixes.json"));
+  const sends = new SendLog(join(o.stateDir, "sends.json"));
   // what the review shows for a file: its new text, or the fact that it was deleted
   const printOf = async (f: Pick<ChangedFile, "path" | "status">) =>
     f.status === "D" ? "deleted" : fingerprint(await fileAt(repo, null, f.path));
@@ -189,6 +191,12 @@ export async function startServer(o: Options) {
     return error;
   };
 
+  /** A send's answer: its thread as it is now (for a repeat, that can be later than the send). */
+  const answerSent = ({ thread: id, error }: Sent) => {
+    const t = threads.get(id ?? "");
+    return t ? json({ ...t, sendError: error }) : json({ error: "no such thread" }, 404);
+  };
+
   /** The port of this machine's list of open reviews (desk.ts), which bin/geam writes down once it runs. */
   const listPort = (): number | null => {
     try {
@@ -239,22 +247,29 @@ export async function startServer(o: Options) {
     if (p === "/api/threads" && req.method === "GET")
       return json({ threads: threads.list(), unsent: threads.unsent().reduce((n, x) => n + x.messages.length, 0) });
     if (p === "/api/finish" && req.method === "POST") {
-      const items = threads.unsent();
-      await fixes.asked(items.map((i) => i.thread.id), base, items.map((i) => i.thread.path)).catch(() => {});
-      const error = await deliver(finishPrompt(review, items));
-      if (!error) {
-        threads.markSent();
-        for (const { thread } of items) broadcast({ type: "thread", thread });
-      }
-      return json({ count: items.length, sendError: error });
+      const { count, error } = await sends.once(body.sendId, async () => {
+        const items = threads.unsent();
+        await fixes.asked(items.map((i) => i.thread.id), base, items.map((i) => i.thread.path)).catch(() => {});
+        const error = await deliver(finishPrompt(review, items));
+        if (!error) {
+          threads.markSent();
+          for (const { thread } of items) broadcast({ type: "thread", thread });
+        }
+        return { count: items.length, error, undone: Boolean(error) };
+      });
+      return json({ count, sendError: error });
     }
     if (p === "/api/threads" && req.method === "POST") {
       const anchor = { path: safePath(body.path), side: (body.side === "old" ? "old" : "new") as "old" | "new", line: body.line, endLine: body.endLine ?? body.line };
       const text0 = await fileAt(repo, anchor.side === "old" ? base : null, anchor.path);
-      const t = threads.create(anchor, String(body.text ?? ""), { sent: false, code: codeAt(text0, anchor.line, anchor.endLine) });
-      const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix));
-      broadcast({ type: "thread", thread: t });
-      return json({ ...t, sendError: error });
+      return answerSent(
+        await sends.once(body.sendId, async () => {
+          const t = threads.create(anchor, String(body.text ?? ""), { sent: false, code: codeAt(text0, anchor.line, anchor.endLine) });
+          const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix));
+          broadcast({ type: "thread", thread: t });
+          return { thread: t.id, error };
+        }),
+      );
     }
     const em = /^\/api\/threads\/(T\d+)\/messages\/(\d+)$/.exec(p);
     if (em && req.method === "POST") {
@@ -283,11 +298,15 @@ export async function startServer(o: Options) {
     if (sm && req.method === "POST") {
       const t = threads.get(sm[1]);
       if (!t) return json({ error: "no such thread" }, 404);
-      const kept = threads.unsent().find((u) => u.thread.id === t.id)?.messages ?? [];
-      if (!kept.length) return json({ error: "nothing to send" }, 400);
-      const error = await send(t, kept.map((m) => m.text).join("\n\n"), Boolean(body.fix));
-      broadcast({ type: "thread", thread: t });
-      return json({ ...t, sendError: error });
+      return answerSent(
+        await sends.once(body.sendId, async () => {
+          const kept = threads.unsent().find((u) => u.thread.id === t.id)?.messages ?? [];
+          if (!kept.length) throw new Error("nothing to send");
+          const error = await send(t, kept.map((m) => m.text).join("\n\n"), Boolean(body.fix));
+          broadcast({ type: "thread", thread: t });
+          return { thread: t.id, error, undone: Boolean(error) };
+        }),
+      );
     }
     const m = /^\/api\/threads\/(T\d+)\/(messages|status)$/.exec(p);
     if (m && req.method === "POST") {
@@ -299,10 +318,14 @@ export async function startServer(o: Options) {
         broadcast({ type: "thread", thread: t });
         return json(t);
       }
-      const t = threads.addMessage(id, "you", String(body.text ?? ""), { sent: false });
-      const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix));
-      broadcast({ type: "thread", thread: t });
-      return json({ ...t, sendError: error });
+      return answerSent(
+        await sends.once(body.sendId, async () => {
+          const t = threads.addMessage(id, "you", String(body.text ?? ""), { sent: false });
+          const error = body.send === false ? null : await send(t, String(body.text ?? ""), Boolean(body.fix));
+          broadcast({ type: "thread", thread: t });
+          return { thread: t.id, error };
+        }),
+      );
     }
     return json({ error: "not found" }, 404);
   };
