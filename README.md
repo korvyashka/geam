@@ -148,12 +148,28 @@ another for a range, press a name for a moment to go to its definition; ☰ has 
 The pill at the top of the page says which way is in use: "Claude attached · socket", "· herdr", or "no
 Claude session".
 
+## Configuration
+
+geam reads `~/.config/geam/config`: lines of `NAME=value`, never run as a script. The same names in the environment
+win.
+
+| Setting | What it sets |
+| --- | --- |
+| `GEAM_LISTEN` | the address `geam phone` listens on ([On your phone](#on-your-phone)) |
+| `GEAM_PHONE_PORT` | its port, 47900 when not set |
+| `GEAM_STATE` | the folder geam keeps its state in: the reviews' threads, the paired phones, the window's browser profile. `$XDG_STATE_HOME/geam` when not set, which is usually `~/.local/state/geam` |
+
+`GEAM_STATE=~/geam-state` is that folder itself, with nothing added to it. Give the full path (it may start with `~`
+or `$HOME`) of a folder only geam uses: `geam uninstall` offers to delete it. Environments that name the same folder
+share their reviews and one phone list. geam does not move what the old folder holds: stop the reviews, move it
+yourself, then start them again.
+
 ## Privacy
 
 - **Local only.** The page listens on `127.0.0.1`, and every request needs the review's random token. Only
   `geam phone`, which you run yourself, listens on one more address, the one you set.
 - **Read-only.** Your repo, its `.git` and your virtualenv are mounted read-only. geam writes only to its own
-  state folder, `~/.local/state/geam`.
+  state folder, `~/.local/state/geam` unless [`GEAM_STATE`](#configuration) names another.
 - **No telemetry.** geam sends nothing anywhere. Questions go to your own Claude session, and nowhere else.
 
 ## Security
@@ -207,7 +223,8 @@ geam uninstall
 
 It stops running reviews and removes the images, the `geam` command and the window's icon (`geam.png`,
 `geam.svg`, `geam.desktop` and `geam-wayland.desktop` in `~/.local/share`). Then it asks before it deletes
-`~/.local/state/geam` (every review's threads, and the window's browser profile).
+its state folder, `~/.local/state/geam` or the one `GEAM_STATE` names (every review's threads, and the window's
+browser profile).
 
 Then remove the plugin in Claude Code:
 

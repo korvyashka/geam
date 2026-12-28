@@ -257,13 +257,13 @@ test("the cli makes a pairing link: one short line, to tap in a phone's terminal
 });
 
 /** One fake machine: a stub docker, whose list server runs or not, and a config file that names the address. */
-function machine() {
+function machine(state = ".local/state/geam") {
   const home = mkdtempSync(join(tmpdir(), "geam-phone-"));
   const bins = join(home, "stubs");
   const repo = join(home, "repo");
   mkdirSync(bins);
   Bun.spawnSync(["git", "init", "-q", repo]);
-  const root = join(home, ".local/state/geam");
+  const root = join(home, state);
   const dir = join(root, "phone");
   const key = new Bun.CryptoHasher("sha1").update(realpathSync(repo)).digest("hex").slice(0, 12);
   const files = { log: join(home, "log"), hub: join(home, "hub"), net: join(home, "net"), closed: join(home, "closed"), busy: join(home, "busy"), config: join(home, ".config/geam/config") };
@@ -288,7 +288,8 @@ case "$1 $2" in
     if [[ "$*" == *"--name geam-phone"* ]]; then
       [ ! -e "${files.busy}" ] || { echo "docker: listen tcp4: address already in use" >&2; exit 125; }
       re=' -p ([0-9.]+:[0-9]+):'
-      [[ "$*" =~ $re ]] && echo "true sha256:new \${BASH_REMATCH[1]}" > "${files.hub}"
+      src='src=([^,]+),dst=/reviews'
+      [[ "$*" =~ $re ]] && at=\${BASH_REMATCH[1]} && [[ "$*" =~ $src ]] && echo "true sha256:new $at \${BASH_REMATCH[1]}" > "${files.hub}"
     fi ;;
   "rm "*) rm -f "${files.hub}" ;;
   "exec "*) echo "$(cat "${dir}/origin")/pair#c0de" ;;
@@ -383,8 +384,9 @@ describe("geam phone", () => {
     await m.run("phone");
     const stop = await m.run("stop");
     expect([stop.code, m.on(), m.hub()]).toEqual([0, ["origin"], true]);
-    // a list server of an older image, one published elsewhere, or one that is gone, is started anew by the next geam start
-    for (const was of [`true sha256:old ${HOST}\n`, `false sha256:new ${HOST}\n`, "true sha256:new \n", "true sha256:new 192.0.2.9:47900\n", null]) {
+    // a list server of an older image, one published elsewhere, one that lists another state folder, or one that is
+    // gone, is started anew by the next geam start
+    for (const was of [`true sha256:old ${HOST} ${m.root}\n`, `false sha256:new ${HOST} ${m.root}\n`, `true sha256:new  ${m.root}\n`, `true sha256:new 192.0.2.9:47900 ${m.root}\n`, `true sha256:new ${HOST} /elsewhere\n`, null]) {
       if (was) writeFileSync(m.files.hub, was);
       else rmSync(m.files.hub);
       const start = await m.run("start");
@@ -411,6 +413,21 @@ describe("geam phone", () => {
       expect([bad, no.code, no.published]).toEqual([bad, 1, []]);
       expect(no.err).toContain("GEAM_PHONE_PORT");
     }
+  });
+
+  test("GEAM_STATE: the list shows the reviews of that folder, whatever XDG_STATE_HOME says", async () => {
+    const m = machine("shared");
+    writeFileSync(m.files.config, `GEAM_LISTEN=${IP}\nGEAM_STATE=~/shared\n`);
+    const first = await m.run("start", { XDG_STATE_HOME: join(m.home, "one") });
+    expect([first.code, first.links]).toEqual([0, []]);
+    const r = await m.run("phone", { XDG_STATE_HOME: join(m.home, "two") });
+    expect([r.code, r.err, r.links, m.on()]).toEqual([0, "", [`${PHONE}/pair#c0de`], ["origin"]]);
+    expect(r.starts[0]).toContain(`src=${m.root},dst=/reviews,readonly`);
+    expect(r.starts[0]).toContain(`src=${m.dir},dst=/state`);
+    // the one list server serves both environments
+    const other = await m.run("open", { XDG_STATE_HOME: join(m.home, "one") });
+    expect([other.starts, other.links]).toEqual([[], [`${PHONE}/pair#c0de`]]);
+    for (const d of ["one", "two", ".local/state"]) expect([d, existsSync(join(m.home, d))]).toEqual([d, false]);
   });
 
   test("GEAM_LISTEN: from the environment, else from the config file, which is read and never run", async () => {

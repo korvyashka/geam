@@ -15,8 +15,8 @@
 #   geam build            build the image (from a source checkout)
 #   geam uninstall        remove the command and the images; asks before deleting the saved reviews
 #
-# GEAM_LISTEN (one IPv4 address of this machine) and GEAM_PHONE_PORT are read from the environment, else from
-# ~/.config/geam/config, lines of NAME=value.
+# GEAM_LISTEN (one IPv4 address of this machine), GEAM_PHONE_PORT and GEAM_STATE (the folder geam keeps its state
+# in) are read from the environment, else from ~/.config/geam/config, lines of NAME=value.
 set -euo pipefail
 
 # The GitHub repo, owner/name: the one place it is written. Images, releases and the plugin all follow it.
@@ -25,7 +25,6 @@ GEAM_GITHUB=korvyashka/geam
 GEAM_VERSION=0.1.0
 
 GEAM_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/geam"
 REGISTRY="ghcr.io/$(printf '%s' "${GEAM_GITHUB%%/*}" | tr '[:upper:]' '[:lower:]')"
 # From a source checkout geam builds its images from it, as a developer wants; anywhere else (installed by
 # install.sh, or the plugin's copy) it pulls the release's images from the registry.
@@ -51,6 +50,26 @@ setting() {
   [ -f "$CONFIG" ] || return 0
   sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -1 | sed -E "s/[[:space:]]+$//; s/^([\"'])(.*)\\1$/\\2/" | tr -d '\n'
 }
+
+# Where geam keeps its state: GEAM_STATE, the folder itself, else geam/ in the user's state folder. A ~ or $HOME it
+# starts with is the home folder (the config file is not run, so no shell expands it).
+state_root() {
+  local dir
+  dir=$(setting GEAM_STATE) || true
+  [ -n "$dir" ] || { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/geam"; return; }
+  # shellcheck disable=SC2016,SC2088
+  case $dir in
+    '~'|'~/'*) dir=$HOME${dir#'~'} ;;
+    '$HOME'|'$HOME/'*) dir=$HOME${dir#'$HOME'} ;;
+    '${HOME}'|'${HOME}/'*) dir=$HOME${dir#'${HOME}'} ;;
+  esac
+  while [[ $dir == */ ]]; do dir=${dir%/}; done
+  # geam uninstall deletes this folder: never the home folder or /
+  [[ $dir == /* && $dir != "${HOME%/}" ]] || die "GEAM_STATE must be the full path of a folder of geam's own, not $(setting GEAM_STATE)"
+  printf '%s' "$dir"
+}
+# a hook never fails Claude's turn
+STATE_ROOT=$(state_root) || { [ "${1:-}" != hook ] || exit 0; exit 1; }
 
 repo_root() { git rev-parse --show-toplevel 2>/dev/null || die "not inside a git repository"; }
 key_for() { printf '%s' "$1" | sha1sum | cut -c1-12; }
@@ -336,8 +355,8 @@ phone_off() {
   echo "geam: phone access is off ($origin)"
 }
 
-# The list server, running, from the image in use, at the saved address, let through to the reviews that run: left
-# alone when it is, else started (anew)
+# The list server, running, from the image in use, at the saved address, on this state folder, let through to the
+# reviews that run: left alone when it is, else started (anew)
 phone_hub() {
   local origin ip port n
   origin=$(cat "$PHONE_DIR/origin")
@@ -353,8 +372,8 @@ phone_hub() {
     # fails when it is connected already
     [ ! -d "$STATE_ROOT/${n#geam-}" ] || docker network connect geam-phone "$n" >/dev/null 2>&1 || true
   done
-  [ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' geam-phone 2>/dev/null)" = \
-    "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) $ip:$port" ] && return
+  [ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}} {{range .HostConfig.Mounts}}{{if eq .Target "/reviews"}}{{.Source}}{{end}}{{end}}' geam-phone 2>/dev/null)" = \
+    "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) $ip:$port $STATE_ROOT" ] && return
   docker rm -f geam-phone >/dev/null 2>&1 || true
   # it comes back after a reboot
   if ! docker run -d --init --restart unless-stopped --name geam-phone --user "$(id -u):$(id -g)" --network geam-phone \
