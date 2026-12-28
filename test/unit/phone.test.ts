@@ -29,7 +29,7 @@ test("the phone's address: only plain http at one IPv4 address and port counts",
 });
 
 describe("pairing", () => {
-  test("a code works once, for ten minutes; pairing ends the other codes; devices stay paired side by side", () => {
+  test("a code works once, for 24 hours; pairing ends the other codes; devices stay paired side by side", () => {
     const dir = mkdtempSync(join(tmpdir(), "geam-phone-"));
     expect(pair(dir, "")).toBe(null);
     const other = newPairing(dir, 1000);
@@ -42,7 +42,9 @@ describe("pairing", () => {
     const first = newPairing(dir, 1000);
     newPairing(dir, 2000);
     expect(pair(dir, first, 2001)).not.toBe(null);
-    expect(pair(dir, newPairing(dir, 1000), 1000 + 10 * 60_000 + 1)).toBe(null);
+    const day = 24 * 60 * 60_000;
+    expect(pair(dir, newPairing(dir, 1000), 1000 + day)).not.toBe(null);
+    expect(pair(dir, newPairing(dir, 1000), 1000 + day + 1)).toBe(null);
     const b = pair(dir, newPairing(dir))!;
     expect([paired(dir, a), paired(dir, b), paired(dir, "x"), paired(dir, "")]).toEqual([true, true, false, false]);
     // a leak of the file gives no way in
@@ -124,6 +126,7 @@ describe("the list server", async () => {
     const page = await ask("/pair");
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('<script src="/pair.js">');
+    expect(await (await ask("/pair.js")).text()).toContain("older than 24 hours");
     expect((await ask("/pair.js")).headers.get("content-type")).toContain("javascript");
     const post = (c: string, headers = {}) => ask("/pair", { origin: PHONE, ...headers }, { method: "POST", body: c });
     expect((await post(code, { origin: "https://evil.example" })).status).toBe(403);

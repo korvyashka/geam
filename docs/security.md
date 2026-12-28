@@ -44,7 +44,7 @@ address, whoever can read that network's traffic can read the reviews, and the c
 repo and its installed packages, and write comments that go to your Claude session. The session's own routes
 (`/internal/…`) are not passed on.
 
-**Pairing.** The link holds a random code, good once, for ten minutes, behind a `#`, so it is in no request line, and
+**Pairing.** The link holds a random code, good once, for 24 hours, behind a `#`, so it is in no request line, and
 the page's script sends it, so a preview of the link does not use it up. Whoever opens the link first is paired:
 treat it as a password until you have used it. The browser gets a cookie (`HttpOnly`,
 `SameSite=Strict`, 400 days from the last visit; not `Secure`, which plain http does not allow). geam keeps only the hashes of codes and cookies. The reviews' own

@@ -63,7 +63,7 @@ ${body}
 // link does not use it up.
 const PAIR_JS = `const say = (t) => (document.querySelector("#say").textContent = t);
 fetch("/pair", { method: "POST", body: location.hash.slice(1) }).then(
-  (r) => (r.ok ? location.replace("/") : say("This link was used already, or is older than ten minutes. Run geam phone --pair for a new one.")),
+  (r) => (r.ok ? location.replace("/") : say("This link was used already, or is older than 24 hours. Run geam phone --pair for a new one.")),
   () => say("No connection. Load the page again."),
 );
 `;

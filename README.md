@@ -98,7 +98,7 @@ It prints a link. Tap it: the browser is paired and shows your open reviews, wit
 Tap one to open it. The address never changes, so put it on your home screen; it needs no link again.
 
 - While phone access is on, `geam start` and `geam open` print the link too, and Claude gives it to you.
-- The first link pairs one browser, once, within ten minutes. For another one (the home screen or another app may
+- The first link pairs one browser, once, within 24 hours. For another one (the home screen or another app may
   not share the browser's cookie): `geam phone --pair`.
 - `geam phone --off` ends it and forgets the paired phones. `geam stop` ends only the review.
 - The port is 47900; `GEAM_PHONE_PORT=48000` in the same file picks another. After a change there, run `geam phone`

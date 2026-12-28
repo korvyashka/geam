@@ -42,7 +42,7 @@ review on their phone, run `geam phone` in this session. It turns phone access o
 prints the link; give it to them as above. It stays on, so later starts print the link by themselves. The page it
 opens lists all open reviews, at an address that never changes.
 
-- The first link pairs their browser, once, within ten minutes. "This browser is not paired" or a used
+- The first link pairs their browser, once, within 24 hours. "This browser is not paired" or a used
   link: run `geam phone --pair` and give them the new one.
 - It says that `GEAM_LISTEN` is not set: ask them which address of this machine their phone can reach, one that only
   their own devices reach (a VPN's, for example), and put `GEAM_LISTEN=<address>` in `~/.config/geam/config`. Never

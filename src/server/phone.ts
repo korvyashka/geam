@@ -6,7 +6,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 
 const ADDRESS = /^http:\/\/\d{1,3}(\.\d{1,3}){3}:\d{1,5}\n?$/;
-const CODE_LIFE = 10 * 60_000;
+const CODE_LIFE = 24 * 60 * 60_000;
 
 const sha = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 const bytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -46,7 +46,7 @@ function save(file: string, v: unknown) {
 type Code = { hash: string; until: number };
 type Device = { hash: string; at: string };
 
-/** A one-time code, for ten minutes. Short (60 bits), so that its link fits a phone's terminal. */
+/** A one-time code, for 24 hours. Short (60 bits), so that its link fits a phone's terminal. */
 export function newPairing(dir: string, now = Date.now()): string {
   const code = [...bytes(12)].map((b) => "abcdefghijklmnopqrstuvwxyz234567"[b & 31]).join("");
   const file = join(dir, "pairing.json");
