@@ -2,7 +2,9 @@
 //   reply <id> [text]     a session's answer into thread <id> (text from stdin when omitted)
 //   hook-stop <ids…>      the Stop hook: the hook's JSON on stdin; prints a block decision, posts the chat
 //                         answer, or prints nothing (see src/server/hook.ts); then tells the page Claude is done
+//   qr [--color]          the address on stdin as a QR code (geam phone)
 import { awaiting, stopDecision } from "./server/hook";
+import { qrText } from "./server/qr";
 
 const server = `http://127.0.0.1:${process.env.GEAM_PORT ?? 7777}`;
 const headers = { "content-type": "application/json", "x-geam-token": process.env.GEAM_TOKEN ?? "" };
@@ -56,6 +58,7 @@ else if (cmd === "hook-stop")
     console.error(`geam hook stop: ${(e as Error).message}`);
     process.exit(1);
   });
+else if (cmd === "qr") process.stdout.write(qrText((await new Response(Bun.stdin.stream()).text()).trim(), args[0] === "--color"));
 else {
   console.error("usage: geam reply <thread id> [text]   (text from stdin when omitted)");
   process.exit(2);

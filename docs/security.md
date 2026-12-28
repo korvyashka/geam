@@ -1,8 +1,8 @@
 # Security
 
 What geam guards against, what the security pass (release plan, step 5) found, and what it leaves to you.
-Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `markdown.test.ts`, and
-`test/e2e/security.spec.ts` in a real browser.
+Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `markdown.test.ts`,
+`phone.test.ts`, and `test/e2e/security.spec.ts` and `phone.spec.ts` in a real browser.
 
 ## The model
 
@@ -24,6 +24,34 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 | A symlink in the branch was followed out of the repo (`leak.txt -> /state/token`, `/proc/self/environ`, …). | The page shows files outside the repo. | `safePath` resolves symlinks: the real path must be inside the repo or an installed-packages folder. |
 | The code a comment is on was not in the question; once in, hostile code could address Claude or forge geam's own lines. | Prompt injection. | Quoted as data, see below. |
 
+## On your phone
+
+`geam phone` is off until you run it. It asks `tailscale serve` to put the review at
+`https://<machine>.<tailnet>.ts.net:<port>`, the review's own port.
+
+**Who can reach it.** Every device your tailnet's access rules let connect to this machine on that port: yours, and
+other people's if you share the tailnet or the machine. Not the internet: geam never uses `tailscale funnel`, and
+Funnel cannot use these ports (47100 to 47899). The server still listens on `127.0.0.1` only; tailscale passes the
+requests on.
+
+**What they get.** Without the token: `401`, and only the public files (Monaco, fonts, mascot, icon). With it,
+everything you can do in the page: read any file of the repo and its installed packages, and write comments that
+go to your Claude session. The address and the QR code hold the token, so treat them as a password: they are in
+the terminal, and then in the phone's history.
+
+**What the server accepts.** A request must name `127.0.0.1`, `localhost` or, while phone access is on, exactly
+that one `ts.net` name and port as its `Host`; anything else is refused (403). An `Origin` must be the same address, https on the
+phone's. The cookie is `Secure` there, and the page's policy names that address only.
+
+**When it ends.** `geam phone --off` and `geam stop` first make the server refuse the name (a page still open on
+the phone hears nothing more), then remove geam's own entry from tailscale; other entries are not touched. An entry
+left by a reboot goes at the next `geam start`, `phone` or `stop`; until then it leads to a port of this machine on which nothing of
+geam's listens. The token stays the same when the review starts again: to change it, stop the review and delete
+`~/.local/state/geam/<key>/token`.
+
+**Your machine's name becomes public.** For HTTPS, tailscale gets a certificate from Let's Encrypt, and every
+certificate's name is listed in public logs. The name says nothing about the review and leads nowhere outside the tailnet.
+
 ## Prompt injection
 
 Each question (and the finished review) quotes the lines it is on, between `<<< geam: quoted code` and
@@ -43,7 +71,7 @@ careful permissions, and read what it proposes before you accept it.
   Monaco's files (`/vs/`) and the bundled fonts (`/fonts/`), library code with no data.
 - **Path traversal**: `..`, absolute paths, `%2e%2e`, `%2f`, `%5c` on `/api/file`, `/api/content` (both sides),
   `/api/viewed`, `/api/hover`, new threads, `/vs/` and `/fonts/` stay inside their folders.
-- **127.0.0.1 only**: the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
+- **127.0.0.1 only** (`geam phone` puts tailscale in front of it, see above): the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
   `127.0.0.1` only (`-p 127.0.0.1:<port>:7777`).
 - **Read-only mounts**: the repo, the main repo's `.git` (for worktrees) and the virtualenv are mounted
   `readonly`. Writable: only the review's state folder (`/state`) and the sockets that reach Claude (the session's messaging socket, herdr's).
@@ -66,7 +94,7 @@ careful permissions, and read what it proposes before you accept it.
   is how you (or Claude) open it. Anyone who can read your terminal or run `docker inspect` (the token is in the
   container's environment) can already act as you.
 - Inside its container the server listens on all interfaces, so other containers on Docker's default bridge
-  can reach it. They still need the token.
+  can reach its port. They need the token, and to ask for it as `127.0.0.1`.
 - The container holds herdr's socket, which can type into any herdr pane. The server only ever prompts the one
   pane that started the review.
 - A search for `amp` or `lt` highlights inside an escaped `&amp;` / `&lt;` and shows it oddly. Cosmetic only:

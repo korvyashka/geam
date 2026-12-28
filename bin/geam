@@ -6,6 +6,7 @@
 #   geam reply ID [TEXT]  answer a question in thread ID (text from stdin when omitted); from any folder
 #   geam hook prompt|tool|stop  the Claude Code hooks (hooks/hooks.json): hook JSON on stdin
 #   geam open | url       reopen the window | print its address
+#   geam phone [--off]    show the review on your phone, over your tailnet only (tailscale serve) | stop that
 #   geam stop             end the review (threads stay saved)
 #   geam status           list running reviews
 #   geam version          this geam's version, and the image it uses
@@ -243,6 +244,7 @@ cmd_uninstall() {
     docker rm -f $names >/dev/null 2>&1 || true
     echo "geam: stopped the running reviews (their threads are kept)"
   fi
+  phone_sweep
   imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' | while read -r i; do
     case $i in geam:*|geam-tb:*|"$REGISTRY"/geam:*|"$REGISTRY"/geam-tb:*) echo "$i" ;; esac
   done)
@@ -295,6 +297,130 @@ port_for() {
   echo "$p"
 }
 
+# ---- The review on your phone: `tailscale serve` puts it at https://<machine>.<tailnet>.ts.net:<port>, for the
+# tailnet only. A port per review, the review's own: the page's addresses all start at /, so it cannot live
+# under a path. The review's `phone` file holds that address: the server answers to it only while the file is
+# there (src/server/phone.ts). `phone.off`: tailscale still has to be told that it is over.
+
+# The serve config without its whitespace
+serve_config() { tailscale serve status --json | tr -d ' \t\r\n'; }
+
+# Whether config $1 sends port $2 to the same port here: geam's own entry
+serves_geam() {
+  local re='"[^"]*:'$2'":\{"Handlers":\{([^{}]|\{[^{}]*\})*"/":\{"Proxy":"http://127\.0\.0\.1:'$2'"\}'
+  [[ $1 =~ $re ]]
+}
+
+# Run `tailscale serve $@`; when it fails, say why and what to do. Never sudo.
+tailscale_serve() {
+  local out pid status=0
+  out=$(mktemp)
+  tailscale serve "$@" > "$out" 2>&1 < /dev/null &
+  pid=$!
+  # with Serve not enabled on the tailnet it prints a link and waits for ever
+  for _ in $(seq 1 300); do
+    kill -0 "$pid" 2>/dev/null || break
+    grep -q 'not enabled on your tailnet' "$out" && grep -q 'https://login' "$out" && break
+    sleep 0.1
+  done
+  if kill "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; status=1
+  else wait "$pid" || status=$?; fi
+  if [ "$status" -ne 0 ]; then
+    if grep -qiE 'access denied|--operator' "$out"; then
+      echo "geam: tailscale lets only its operator do this. Run this once, then try again:" >&2
+      echo "  sudo tailscale set --operator=\$USER" >&2
+    elif grep -q 'not enabled on your tailnet' "$out"; then
+      echo "geam: tailscale serve is not enabled on your tailnet. Enable it here, then try again:" >&2
+      echo "  $(grep -oE 'https://login[^[:space:]]+' "$out" | head -1)" >&2
+    else
+      echo "geam: tailscale serve failed:" >&2
+      cat "$out" >&2
+    fi
+  fi
+  rm -f "$out"
+  return "$status"
+}
+
+# Phone access of the review in state folder $1 off: first the server stops answering, then tailscale's entry
+# goes, if it is still geam's. Quiet when it was not on.
+phone_off() {
+  local dir=$1 origin port cfg
+  if [ -f "$dir/phone" ]; then mv -f "$dir/phone" "$dir/phone.off"; fi
+  [ -f "$dir/phone.off" ] || return 0
+  origin=$(cat "$dir/phone.off")
+  port=${origin##*:}
+  if [[ $port =~ ^[0-9]+$ ]]; then
+    cfg=$(serve_config) || { echo "geam: could not ask tailscale to stop serving $origin; geam phone --off tries again" >&2; return 1; }
+    if serves_geam "$cfg" "$port"; then tailscale_serve --https="$port" --set-path=/ off || return 1; fi
+  fi
+  rm -f "$dir/phone.off"
+  echo "geam: phone access is off ($origin)"
+}
+
+# tailscale keeps its entries over a reboot: drop those of reviews that no longer run, before something else
+# listens on their port.
+phone_sweep() {
+  local f dir
+  for f in "$STATE_ROOT"/*/phone "$STATE_ROOT"/*/phone.off; do
+    [ -f "$f" ] || continue
+    dir=$(dirname "$f")
+    if [ "${f##*/}" = phone ] && docker ps -q --filter "name=^geam-$(basename "$dir")$" | grep -q .; then continue; fi
+    phone_off "$dir" || true
+  done
+}
+
+cmd_phone() {
+  local name dir info host port origin url qr cfg color=""
+  case "${1:-}" in
+    "") ;;
+    --off)
+      dir="$STATE_ROOT/$(key_for "$(repo_root)")"
+      [ -f "$dir/phone" ] || [ -f "$dir/phone.off" ] || { echo "geam: phone access is not on"; return; }
+      phone_off "$dir"
+      return ;;
+    *) die "usage: geam phone [--off]" ;;
+  esac
+  name=$(running_name)
+  dir="$STATE_ROOT/$(key_for "$(repo_root)")"
+  command -v tailscale >/dev/null || die "geam phone needs tailscale, on this machine and on the phone: https://tailscale.com/download"
+  info=$(tailscale status --json --peers=false 2>/dev/null | tr -d ' \t\r\n') || info=""
+  [[ $info == *'"BackendState":"Running"'* ]] || die "tailscale is not connected (tailscale up)"
+  [[ $info =~ \"DNSName\":\"([A-Za-z0-9.-]+\.ts\.net)\.?\" ]] || die "this machine has no ts.net name (is MagicDNS on in your tailnet?)"
+  host=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+  phone_sweep
+  port=$(port_of "$name")
+  origin="https://$host:$port"
+  url="$origin/?t=$(cat "$dir/token")"
+  # before anything is served: a review started by an older geam knows neither the QR code nor the phone's name.
+  # The address goes in on stdin, so the token is on no command line.
+  [ -t 1 ] && color=--color
+  qr=$(printf '%s\n' "$url" | docker exec -i "$name" bun run /app/src/cli.ts qr $color 2>/dev/null) ||
+    die "this review runs an older geam: geam stop, then geam start"
+  cfg=$(serve_config) || die "could not read tailscale's serve config"
+  if ! serves_geam "$cfg" "$port"; then
+    case $cfg in *"\"$port\":"*|*":$port\":"*) die "tailscale already serves something else on port $port; left as it is (tailscale serve status)" ;; esac
+    printf '%s\n' "$origin" > "$dir/phone"
+    tailscale_serve --bg --yes --https="$port" "http://127.0.0.1:$port" || { phone_off "$dir" >/dev/null || true; exit 1; }
+  fi
+  printf '%s\n' "$origin" > "$dir/phone"
+  # the first visit makes tailscale fetch the certificate, which takes a while: do it now, not on the phone
+  curl -sf -o /dev/null --max-time 60 "$origin/vs/loader.js" ||
+    echo "geam: no answer at $origin from here yet; the first visit can take a minute (the certificate)" >&2
+  printf '%s\n' "$qr"
+  echo "geam: $url"
+  echo "geam: for devices on your tailnet only; the address holds the review's token. Off: geam phone --off"
+}
+
+cmd_stop() {
+  local name
+  # first, also when the review itself is gone already
+  phone_sweep
+  name=$(running_name)
+  phone_off "$STATE_ROOT/${name#geam-}" || true
+  docker stop "$name-tb" >/dev/null 2>&1 || true
+  docker stop "$name" >/dev/null && echo "geam: stopped (threads kept)"
+}
+
 cmd_start() {
   local in_herdr=""
   [ "${1:-}" = "--in-herdr" ] && { in_herdr=1; shift; }
@@ -314,6 +440,7 @@ cmd_start() {
     if [ -n "$in_herdr" ]; then open_in_herdr "$(url_of "$name" "$dir")" "$name"; else open_window "$(url_of "$name" "$dir")" || true; fi
     return
   fi
+  phone_sweep
   need_image
 
   # the same token and port every time: the address stays the same, so the browser keeps this review's
@@ -576,7 +703,8 @@ case "${1:-}" in
   hook) shift; cmd_hook "$@" || true; exit 0 ;;
   url) name=$(running_name); url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")" ;;
   open) name=$(running_name); open_window "$(url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")")" ;;
-  stop) name=$(running_name); docker stop "$name-tb" >/dev/null 2>&1 || true; docker stop "$name" >/dev/null && echo "geam: stopped (threads kept)" ;;
+  stop) cmd_stop ;;
+  phone) shift; cmd_phone "$@" ;;
   status) docker ps --filter "name=^geam-" --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' ;;
   build) cmd_build ;;
   pull) cmd_pull ;;

@@ -9,6 +9,7 @@ import { PythonLsp } from "./lsp";
 import { ThreadStore, type Thread } from "./threads";
 import { FixTracker } from "./fix";
 import { changedSince, fingerprint, ViewedStore } from "./viewed";
+import { originFor, phoneOrigin } from "./phone";
 import { finished, oneLine, workingOn, type Status } from "./status";
 
 export type Options = {
@@ -56,16 +57,17 @@ export const cookieName = (token: string) => `geam_${new Bun.CryptoHasher("sha25
  * The page's policy: scripts, styles, fonts, images and connections from this server only. Above all no image
  * from elsewhere (a reply steered by the code under review could carry data out in its address), no inline
  * script, no framing. Monaco's workers start from a data: URL and load their code from this host by name.
+ * `origin` is the page's own: http here, https on the phone's address.
  */
-const policy = (host: string) =>
+const policy = (origin: string) =>
   [
     "default-src 'self'",
-    `script-src 'self' http://${host}`,
+    `script-src 'self' ${origin}`,
     "worker-src 'self' data: blob:",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data:",
-    `connect-src 'self' ws://${host}`,
+    `connect-src 'self' ${origin.replace(/^http/, "ws")}`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -87,6 +89,9 @@ function realOf(abs: string): string {
   }
 }
 
+/** A page's live connection, with the address it came by. */
+type Client = { origin: string };
+
 const IGNORED = /(^|\/)(\.git|node_modules|__pycache__|\.mypy_cache|\.ruff_cache|\.pytest_cache|\.venv)(\/|$)/;
 
 export async function startServer(o: Options) {
@@ -107,13 +112,20 @@ export async function startServer(o: Options) {
   const codeUnder = async (t: Thread) =>
     t.side === "new" && t.code !== undefined ? codeAt(await fileAt(repo, null, t.path), t.line, t.endLine) : undefined;
   const lsp = new PythonLsp(repo, o.extraPaths ?? []);
-  const sockets = new Set<ServerWebSocket<unknown>>();
+  const sockets = new Set<ServerWebSocket<Client>>();
   /** Claude's last status in this review (src/server/status.ts), from the hooks */
   let status: Status | null = null;
 
+  /** The page's own origin for a Host this review answers to: this machine, and the phone's address while it is on. */
+  const ownOrigin = (host: string | null) => originFor(host, () => phoneOrigin(o.stateDir));
+
   const broadcast = (msg: unknown) => {
     const s = JSON.stringify(msg);
-    for (const ws of sockets) ws.send(s);
+    for (const ws of sockets) {
+      // a phone that was connected when phone access went off hears nothing more
+      if (ownOrigin(new URL(ws.data.origin).host)) ws.send(s);
+      else ws.close();
+    }
   };
 
   // live refresh: any edit in the worktree tells the page to reload what it shows
@@ -324,17 +336,17 @@ export async function startServer(o: Options) {
   };
 
   /** What a request with the token gets. */
-  const route = async (req: Request, url: URL, srv: Server<undefined>): Promise<Response | undefined> => {
+  const route = async (req: Request, url: URL, origin: string, srv: Server<Client>): Promise<Response | undefined> => {
     const p = url.pathname;
     if (p === "/ws") {
-      return srv.upgrade(req) ? undefined : new Response("websocket expected", { status: 400 });
+      return srv.upgrade(req, { data: { origin } }) ? undefined : new Response("websocket expected", { status: 400 });
     }
     if (p === "/" || p === "/index.html") {
       return new Response(Bun.file(join(APP, "src/web/index.html")), {
         headers: {
           "content-type": "text/html; charset=utf-8",
-          "set-cookie": `${cookie}=${o.token}; HttpOnly; SameSite=Strict; Path=/`,
-          "content-security-policy": policy(req.headers.get("host") ?? "127.0.0.1"),
+          "set-cookie": `${cookie}=${o.token}; HttpOnly; SameSite=Strict; Path=/${origin.startsWith("https:") ? "; Secure" : ""}`,
+          "content-security-policy": policy(origin),
         },
       });
     }
@@ -376,12 +388,15 @@ export async function startServer(o: Options) {
     return new Response("not found", { status: 404 });
   };
 
-  const server = Bun.serve({
+  const server = Bun.serve<Client>({
     port: o.port,
     hostname: o.host ?? "127.0.0.1",
     async fetch(req, srv) {
       const url = new URL(req.url);
       const p = url.pathname;
+      // Only by the names this review is served at, whatever else is asked.
+      const origin = ownOrigin(req.headers.get("host"));
+      if (!origin) return new Response("forbidden", { status: 403 });
 
       // Monaco's own files are public library code, the fonts and the mascot public art; everything else needs
       // the review's token.
@@ -406,8 +421,8 @@ export async function startServer(o: Options) {
       // The browser sends the review's cookie with requests from any page of the same site, and every app on
       // 127.0.0.1 is the same site: only the page itself may use it. (The cli sends no Origin.)
       const from = req.headers.get("origin");
-      if (from !== null && from !== `${url.protocol}//${req.headers.get("host")}`) return new Response("forbidden", { status: 403 });
-      const res = await route(req, url, srv);
+      if (from !== null && from !== origin) return new Response("forbidden", { status: 403 });
+      const res = await route(req, url, origin, srv);
       res?.headers.set("x-content-type-options", "nosniff");
       res?.headers.set("referrer-policy", "no-referrer");
       return res;

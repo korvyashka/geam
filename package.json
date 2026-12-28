@@ -11,7 +11,8 @@
     "@fontsource/inter": "5",
     "@fontsource/jetbrains-mono": "5",
     "marked": "18.4.2",
-    "monaco-editor": "0.52.2"
+    "monaco-editor": "0.52.2",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@types/bun": "latest",

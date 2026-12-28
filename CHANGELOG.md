@@ -21,10 +21,17 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Added
 
+- `geam phone`: the open review on your phone, over your tailnet only (`tailscale serve`, HTTPS). It prints the
+  address and a QR code to scan. `geam phone --off` and `geam stop` end it, and leave whatever else you serve alone.
 - File names in a thread's text are links when the file is in the repo: a click opens it in the review, at
   the line (`pkg/main.py:12`), the range (`:12-20`) or the column (`:12:5`) it names, lit up for a moment.
   Paths from the repo's root, with or without `./`, in code spans and in plain text; a bare name (`main.py`)
   only when one file has it. Not inside fenced code or real links.
+
+### Security
+
+- The server answers only requests for `127.0.0.1`, `localhost` or, while phone access is on, the phone's address;
+  any other `Host` is refused.
 
 ### Fixed
 
