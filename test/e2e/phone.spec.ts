@@ -1,32 +1,65 @@
 // The page as a phone gets it: over HTTPS at the machine's tailnet name (serve.ts stands in for tailscale serve).
 import { expect, test } from "@playwright/test";
 
-const port = Number(new URL(process.env.BASE_URL!).port) + 3;
-const phone = `https://box.example.ts.net:${port}`;
+const base = Number(new URL(process.env.BASE_URL!).port);
+const phone = `https://box.example.ts.net:${base + 3}`;
+const code = async () => (await fetch(`http://127.0.0.1:${base + 2}/code`)).text();
 
 test.use({
   ignoreHTTPSErrors: true,
   launchOptions: { args: ["--host-resolver-rules=MAP *.example.ts.net 127.0.0.1"] },
 });
 
-test("the whole page works at the phone's address: cookie, policy, live connection, Monaco's workers", async ({ page, context }) => {
+test("tap the link: paired, the list; tap a review: the whole page works; later the bare address is enough", async ({ page, context }) => {
   await page.addInitScript(() =>
     document.addEventListener("securitypolicyviolation", (e) => ((window as any).__csp ??= []).push(`${e.violatedDirective} ${e.blockedURI}`)),
   );
-  await page.goto(`${phone}/?t=e2e`);
+  const csp = () => page.evaluate(() => (window as any).__csp ?? []);
+  const link = `${phone}/pair#${await code()}`;
+  await page.goto(link);
+  await expect(page).toHaveURL(`${phone}/`);
+  await expect(page.locator("li")).toHaveCount(2);
+  await expect(page.locator("li", { hasText: "repo2" })).toContainText(/\d+ open/);
+  expect(await csp()).toEqual([]);
+  const cookies = await context.cookies(phone);
+  expect(cookies.map((c) => [c.name, c.secure, c.httpOnly, c.sameSite])).toEqual([["__Host-geam_phone", true, true, "Strict"]]);
+  expect(cookies[0].expires).toBeGreaterThan(Date.now() / 1000 + 300 * 24 * 3600);
+
+  await page.locator("li a", { hasText: "repo2" }).click();
+  await expect(page).toHaveURL(`${phone}/r/bbbbbbbbbbbb/`);
   await expect(page.locator("#files .file")).toHaveCount(3);
   await expect(page.locator("#conn")).toHaveText("live");
+  await page.locator("#files .file", { hasText: "main.py" }).click();
+  await expect(page.locator("#filename")).toHaveText("pkg/main.py");
+  // a comment, kept back: written from the phone, shown by the live connection; a draft is this review's alone
+  await page.locator(".editor.modified .line-numbers", { hasText: /^5$/ }).first().click();
+  await page.locator(".geam-thread", { hasText: "New" }).locator("textarea").fill("half a thought");
+  const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => /drafts/i.test(k)));
+  expect(keys.length).toBeGreaterThan(0);
+  for (const k of keys) expect(k).toMatch(/:bbbbbbbbbbbb$/);
   await page.locator("#files .file", { hasText: "util.py" }).click();
   await expect(page.locator(".editor.modified")).toContainText("def greet(name: str) -> str:"); // the diff worker ran
-  const cookies = (await context.cookies(phone)).filter((c) => c.name.startsWith("geam_"));
-  expect(cookies.map((c) => [c.secure, c.httpOnly, c.sameSite, c.domain])).toEqual([[true, true, "Strict", "box.example.ts.net"]]);
-  // the cookie alone lets the page post, from its own origin
-  const status = await page.evaluate(async () => (await fetch("/api/viewed", { method: "POST", body: JSON.stringify({ path: "pkg/util.py", viewed: false }) })).status);
-  expect(status).toBe(200);
-  expect(await page.evaluate(() => (window as any).__csp ?? [])).toEqual([]);
+  expect(await csp()).toEqual([]);
+
+  // the other review beside it, without that draft
+  await page.goto(`${phone}/r/aaaaaaaaaaaa/`);
+  await expect(page.locator("#conn")).toHaveText("live");
+  await page.locator("#files .file", { hasText: "main.py" }).click();
+  await expect(page.locator("#filename")).toHaveText("pkg/main.py");
+  await expect(page.locator(".geam-thread", { hasText: "New" })).toHaveCount(0);
+
+  // the bookmark, and an old link tapped again
+  await page.goto(phone);
+  await expect(page.locator("li")).toHaveCount(2);
+  await page.goto(link);
+  await expect(page).toHaveURL(`${phone}/`);
 });
 
-test("without the token, or by another name of the tailnet, the phone gets nothing", async ({ page }) => {
+test("a browser that is not paired gets nothing, a used link says what to do", async ({ page }) => {
   expect((await page.goto(`${phone}/`))!.status()).toBe(401);
-  expect((await page.goto(`https://other.example.ts.net:${port}/?t=e2e`))!.status()).toBe(403);
+  await expect(page.locator("body")).toContainText("geam phone --pair");
+  expect((await page.goto(`${phone}/r/aaaaaaaaaaaa/?t=e2e`))!.status()).toBe(401);
+  await page.goto(`${phone}/pair#aaaaaaaaaaaa`);
+  await expect(page.locator("#say")).toContainText("geam phone --pair");
+  expect((await page.goto(`https://other.example.ts.net:${base + 3}/`))!.status()).toBe(403);
 });

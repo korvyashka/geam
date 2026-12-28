@@ -47,9 +47,14 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 const token = new URLSearchParams(location.search).get("t") ?? "";
 const auth: Record<string, string> = token ? { "x-geam-token": token } : {};
 
+/** The review's key when the page is at /r/<key>/ (on a phone, src/server/hub.ts); at / otherwise. */
+const underPath = /^\/r\/([0-9a-f]+)\//.exec(location.pathname)?.[1];
+/** All reviews share one address there, so what the browser keeps for one review carries its key. */
+const ownKey = (key: string) => (underPath ? `${key}:${underPath}` : key);
+
 async function api(path: string, body?: unknown): Promise<any> {
   const r = await fetch(
-    path,
+    path.slice(1), // relative: the page may be under a path
     body === undefined
       ? { headers: auth }
       : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) },
@@ -689,8 +694,8 @@ const store = <T,>(key: string, empty: T) => ({
   get: (): T => JSON.parse(localStorage.getItem(key) ?? "null") ?? empty,
   set: (v: T) => localStorage.setItem(key, JSON.stringify(v)),
 });
-const draftTexts = store<Record<string, string>>("geam.drafts", {});
-const newDrafts = store<NewDraft[]>("geam.newDrafts", []);
+const draftTexts = store<Record<string, string>>(ownKey("geam.drafts"), {});
+const newDrafts = store<NewDraft[]>(ownKey("geam.newDrafts"), []);
 const newKey = (d: NewDraft) => `new:${d.path}:${d.side}:${d.line}:${d.endLine}`;
 
 /** Keep a textarea's text under a key, and put it back. */
@@ -711,7 +716,7 @@ function forgetText(key: string) {
 }
 
 // ---------- folding: a comment shrinks to its header line (click it; z for every comment in the file) ----------
-const FOLD_KEY = "geam.folded";
+const FOLD_KEY = ownKey("geam.folded");
 const foldChoices = (): Record<string, boolean> => {
   try {
     return JSON.parse(localStorage.getItem(FOLD_KEY) ?? "{}");
@@ -722,7 +727,7 @@ const foldChoices = (): Record<string, boolean> => {
 /** Folded if you folded it; otherwise resolved comments are folded (unless their code changed since) and open ones are not. */
 const isFolded = (t: Thread) => foldChoices()[t.id] ?? (t.status === "resolved" && !t.changedSinceResolved);
 /** A resolved comment whose code just changed unfolds, once for each change, whatever you chose before. */
-const UNFOLDED_KEY = "geam.unfoldedFor";
+const UNFOLDED_KEY = ownKey("geam.unfoldedFor");
 function unfoldOnChange(t: Thread) {
   if (!t.changedSinceResolved) return;
   const seen: Record<string, string> = JSON.parse(localStorage.getItem(UNFOLDED_KEY) ?? "{}");
@@ -1338,7 +1343,7 @@ function registerLanguageFeatures() {
 let connectedBefore = false;
 function connect() {
   const conn = $("#conn");
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?t=${encodeURIComponent(token)}`);
+  const ws = new WebSocket(new URL(`ws?t=${encodeURIComponent(token)}`, location.href.replace(/^http/, "ws")));
   ws.onopen = () => {
     conn.textContent = "live";
     conn.className = "pill ok";

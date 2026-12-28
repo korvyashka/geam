@@ -80,17 +80,23 @@ search and comments.
 
 ## On your phone
 
-With [Tailscale](https://tailscale.com) on this machine and on your phone, in the repo with the review open:
+All you need is a phone: an SSH app for the terminal, its browser, and [Tailscale](https://tailscale.com) on the
+phone and on the machine geam runs on. Tell Claude "I'm on my phone", or run it yourself:
 
 ```sh
 geam phone
 ```
 
-It prints an address and a QR code: scan it with the phone's camera. Only devices on your tailnet can reach the
-address, and it needs the review's token, which is in it. `geam phone --off` or `geam stop` ends it.
+It prints a link. Tap it: the browser is paired and shows your open reviews, with their branch and open comments.
+Tap one to open it. The address never changes, so put it on your home screen; it needs no link again.
 
-The first time, Tailscale may want something from you: to enable Serve and HTTPS for your tailnet (geam prints the
-link), or to let your user change what it serves (`sudo tailscale set --operator=$USER`).
+- While phone access is on, `geam start` and `geam open` print the link too, and Claude gives it to you.
+- The first link pairs one browser, once, within ten minutes. For another one (the home screen or another app may
+  not share the browser's cookie): `geam phone --pair`.
+- `geam phone --off` ends it and forgets the paired phones. `geam stop` ends only the review.
+- The first time, Tailscale may want something from you: to enable Serve and HTTPS for your tailnet (geam prints
+  the link), or to let your user change what it serves (`sudo tailscale set --operator=$USER`).
+
 What this exposes, and to whom: [docs/security.md](docs/security.md#on-your-phone).
 
 ## Keys
@@ -156,7 +162,7 @@ Claude runs these for you. You can too.
 | `geam start [BASE]` | review the current branch (base: the PR's base, else the main line) |
 | `geam open` / `geam url` | reopen the window / print its address |
 | `geam reply T3 "text"` | answer thread T3 |
-| `geam phone` / `geam phone --off` | show the review on your phone, over your tailnet / stop that |
+| `geam phone` / `geam phone --off` | the open reviews on your phone, over your tailnet / stop that |
 | `geam status` | list running reviews |
 | `geam stop` | end the review (threads are kept) |
 | `geam version` | this geam's version, and the image it uses |

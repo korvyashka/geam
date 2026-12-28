@@ -26,31 +26,40 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 
 ## On your phone
 
-`geam phone` is off until you run it. It asks `tailscale serve` to put the review at
-`https://<machine>.<tailnet>.ts.net:<port>`, the review's own port.
+`geam phone` is off until you, or Claude when you ask, run it. It starts one more container, `geam-phone`: a list server on
+`127.0.0.1` that shows the open reviews and passes a paired phone on to them. `tailscale serve` puts it at
+`https://<machine>.<tailnet>.ts.net:<port>`, one address that stays (port 47900, or the next free one).
 
 **Who can reach it.** Every device your tailnet's access rules let connect to this machine on that port: yours, and
 other people's if you share the tailnet or the machine. Not the internet: geam never uses `tailscale funnel`, and
-Funnel cannot use these ports (47100 to 47899). The server still listens on `127.0.0.1` only; tailscale passes the
-requests on.
+Funnel cannot use this port. Nothing of geam's listens on anything but `127.0.0.1`; tailscale passes the requests on.
 
-**What they get.** Without the token: `401`, and only the public files (Monaco, fonts, mascot, icon). With it,
-everything you can do in the page: read any file of the repo and its installed packages, and write comments that
-go to your Claude session. The address and the QR code hold the token, so treat them as a password: they are in
-the terminal, and then in the phone's history.
+**What they get.** Unpaired: the pairing page and the public files (Monaco, fonts, mascot, icon); everything else is
+`401`, with no data. Paired: all open reviews, and in them everything you can do in the page: read any file of the
+repo and its installed packages, and write comments that go to your Claude session. The session's own routes
+(`/internal/…`) are not passed on.
 
-**What the server accepts.** A request must name `127.0.0.1`, `localhost` or, while phone access is on, exactly
-that one `ts.net` name and port as its `Host`; anything else is refused (403). An `Origin` must be the same address, https on the
-phone's. The cookie is `Secure` there, and the page's policy names that address only.
+**Pairing.** The link holds a random code, good once, for ten minutes, behind a `#`, so it is in no request line, and
+the page's script sends it, so a preview of the link does not use it up. Whoever on your tailnet opens the link first is paired:
+treat it as a password until you have used it. The browser gets a cookie (`__Host-`, `Secure`, `HttpOnly`,
+`SameSite=Strict`, 400 days from the last visit). geam keeps only the hashes of codes and cookies. The reviews' own
+tokens never reach the phone.
 
-**When it ends.** `geam phone --off` and `geam stop` first make the server refuse the name (a page still open on
-the phone hears nothing more), then remove geam's own entry from tailscale; other entries are not touched. An entry
-left by a reboot goes at the next `geam start`, `phone` or `stop`; until then it leads to a port of this machine on which nothing of
-geam's listens. The token stays the same when the review starts again: to change it, stop the review and delete
-`~/.local/state/geam/<key>/token`.
+**What the server accepts.** A `Host` that is exactly that one `ts.net` name and port, and no `Origin` but its own;
+anything else is refused (403). The page's policy names that address only. A review's own server answers to
+`127.0.0.1` and `localhost` alone. Before the list server sends a review's token to its port, what listens there must prove
+that it has the token already: a review may be long gone and its port someone else's.
 
-**Your machine's name becomes public.** For HTTPS, tailscale gets a certificate from Let's Encrypt, and every
-certificate's name is listed in public logs. The name says nothing about the review and leads nowhere outside the tailnet.
+**When it ends.** `geam phone --off` first removes the list server, open connections included, and forgets the paired
+phones, so their cookies are worth nothing; then it removes geam's own entry from tailscale. Other entries are not
+touched. Until then it stays on, over reboots too; `geam stop` ends a review, not phone access.
+
+**Known and accepted.**
+- A cookie belongs to a host name, not to a port: other things you serve at this machine's `ts.net` name are sent the
+  phone's cookie too. Serve only what you trust there.
+- The list server runs on the host's network, to reach the reviews on `127.0.0.1`, and has geam's state folder mounted read-only.
+- For HTTPS, tailscale gets a certificate from Let's Encrypt, and every certificate's name is listed in public logs:
+  your machine's `ts.net` name becomes public. It leads nowhere outside the tailnet.
 
 ## Prompt injection
 
@@ -71,10 +80,10 @@ careful permissions, and read what it proposes before you accept it.
   Monaco's files (`/vs/`) and the bundled fonts (`/fonts/`), library code with no data.
 - **Path traversal**: `..`, absolute paths, `%2e%2e`, `%2f`, `%5c` on `/api/file`, `/api/content` (both sides),
   `/api/viewed`, `/api/hover`, new threads, `/vs/` and `/fonts/` stay inside their folders.
-- **127.0.0.1 only** (`geam phone` puts tailscale in front of it, see above): the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
+- **127.0.0.1 only** (for `geam phone`, see above): the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
   `127.0.0.1` only (`-p 127.0.0.1:<port>:7777`).
 - **Read-only mounts**: the repo, the main repo's `.git` (for worktrees) and the virtualenv are mounted
-  `readonly`. Writable: only the review's state folder (`/state`) and the sockets that reach Claude (the session's messaging socket, herdr's).
+  `readonly`. Writable: only the review's state folder (`/state`; the phone list's own in its container) and the sockets that reach Claude (the session's messaging socket, herdr's).
 - **Escaping**: raw HTML in thread text and replies is shown as text; file names, previews, errors and search
   hits are escaped. Hover text from basedpyright goes through Monaco's own (untrusted) markdown renderer.
 - **File links in replies**: a file name in a reply becomes a link only when it is in the repo's file list
