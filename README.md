@@ -78,6 +78,27 @@ Under Claude's answer, the files it changed while answering, as a short diff. Cl
 Go-to-definition, hover and references work for Python (basedpyright). Other languages get the diff,
 search and comments.
 
+## On your phone
+
+All you need is a phone: an SSH app for the terminal, its browser, and [Tailscale](https://tailscale.com) on the
+phone and on the machine geam runs on. Tell Claude "I'm on my phone", or run it yourself:
+
+```sh
+geam phone
+```
+
+It prints a link. Tap it: the browser is paired and shows your open reviews, with their branch and open comments.
+Tap one to open it. The address never changes, so put it on your home screen; it needs no link again.
+
+- While phone access is on, `geam start` and `geam open` print the link too, and Claude gives it to you.
+- The first link pairs one browser, once, within ten minutes. For another one (the home screen or another app may
+  not share the browser's cookie): `geam phone --pair`.
+- `geam phone --off` ends it and forgets the paired phones. `geam stop` ends only the review.
+- The first time, Tailscale may want something from you: to enable Serve and HTTPS for your tailnet (geam prints
+  the link), or to let your user change what it serves (`sudo tailscale set --operator=$USER`).
+
+What this exposes, and to whom: [docs/security.md](docs/security.md#on-your-phone).
+
 ## Keys
 
 Press <kbd>?</kbd> in the page for the full list.
@@ -119,7 +140,8 @@ Claude session".
 
 ## Privacy
 
-- **Local only.** The page listens on `127.0.0.1`, and every request needs the review's random token.
+- **Local only.** The page listens on `127.0.0.1`, and every request needs the review's random token. Only
+  `geam phone`, which you run yourself, lets your own tailnet reach it too.
 - **Read-only.** Your repo, its `.git` and your virtualenv are mounted read-only. geam writes only to its own
   state folder, `~/.local/state/geam`.
 - **No telemetry.** geam sends nothing anywhere. Questions go to your own Claude session, and nowhere else.
@@ -143,6 +165,7 @@ Claude runs these for you. You can too.
 | `geam start [BASE]` | review the current branch (base: the PR's base, else the main line) |
 | `geam open` / `geam url` | reopen the window / print its address |
 | `geam reply T3 "text"` | answer thread T3 |
+| `geam phone` / `geam phone --off` | the open reviews on your phone, over your tailnet / stop that |
 | `geam status` | list running reviews |
 | `geam stop` | end the review (threads are kept) |
 | `geam version` | this geam's version, and the image it uses |

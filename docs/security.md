@@ -1,8 +1,8 @@
 # Security
 
 What geam guards against, what the security pass (release plan, step 5) found, and what it leaves to you.
-Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `markdown.test.ts`, and
-`test/e2e/security.spec.ts` in a real browser.
+Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `markdown.test.ts`,
+`phone.test.ts`, and `test/e2e/security.spec.ts` and `phone.spec.ts` in a real browser.
 
 ## The model
 
@@ -24,6 +24,43 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 | A symlink in the branch was followed out of the repo (`leak.txt -> /state/token`, `/proc/self/environ`, …). | The page shows files outside the repo. | `safePath` resolves symlinks: the real path must be inside the repo or an installed-packages folder. |
 | The code a comment is on was not in the question; once in, hostile code could address Claude or forge geam's own lines. | Prompt injection. | Quoted as data, see below. |
 
+## On your phone
+
+`geam phone` is off until you, or Claude when you ask, run it. It starts one more container, `geam-phone`: a list server on
+`127.0.0.1` that shows the open reviews and passes a paired phone on to them. `tailscale serve` puts it at
+`https://<machine>.<tailnet>.ts.net:<port>`, one address that stays (port 47900, or the next free one).
+
+**Who can reach it.** Every device your tailnet's access rules let connect to this machine on that port: yours, and
+other people's if you share the tailnet or the machine. Not the internet: geam never uses `tailscale funnel`, and
+Funnel cannot use this port. Nothing of geam's listens on anything but `127.0.0.1`; tailscale passes the requests on.
+
+**What they get.** Unpaired: the pairing page and the public files (Monaco, fonts, mascot, icon); everything else is
+`401`, with no data. Paired: all open reviews, and in them everything you can do in the page: read any file of the
+repo and its installed packages, and write comments that go to your Claude session. The session's own routes
+(`/internal/…`) are not passed on.
+
+**Pairing.** The link holds a random code, good once, for ten minutes, behind a `#`, so it is in no request line, and
+the page's script sends it, so a preview of the link does not use it up. Whoever on your tailnet opens the link first is paired:
+treat it as a password until you have used it. The browser gets a cookie (`__Host-`, `Secure`, `HttpOnly`,
+`SameSite=Strict`, 400 days from the last visit). geam keeps only the hashes of codes and cookies. The reviews' own
+tokens never reach the phone.
+
+**What the server accepts.** A `Host` that is exactly that one `ts.net` name and port, and no `Origin` but its own;
+anything else is refused (403). The page's policy names that address only. A review's own server answers to
+`127.0.0.1` and `localhost` alone. Before the list server sends a review's token to its port, what listens there must prove
+that it has the token already: a review may be long gone and its port someone else's.
+
+**When it ends.** `geam phone --off` first removes the list server, open connections included, and forgets the paired
+phones, so their cookies are worth nothing; then it removes geam's own entry from tailscale. Other entries are not
+touched. Until then it stays on, over reboots too; `geam stop` ends a review, not phone access.
+
+**Known and accepted.**
+- A cookie belongs to a host name, not to a port: other things you serve at this machine's `ts.net` name are sent the
+  phone's cookie too. Serve only what you trust there.
+- The list server runs on the host's network, to reach the reviews on `127.0.0.1`, and has geam's state folder mounted read-only.
+- For HTTPS, tailscale gets a certificate from Let's Encrypt, and every certificate's name is listed in public logs:
+  your machine's `ts.net` name becomes public. It leads nowhere outside the tailnet.
+
 ## Prompt injection
 
 Each question (and the finished review) quotes the lines it is on, between `<<< geam: quoted code` and
@@ -43,10 +80,10 @@ careful permissions, and read what it proposes before you accept it.
   Monaco's files (`/vs/`) and the bundled fonts (`/fonts/`), library code with no data.
 - **Path traversal**: `..`, absolute paths, `%2e%2e`, `%2f`, `%5c` on `/api/file`, `/api/content` (both sides),
   `/api/viewed`, `/api/hover`, new threads, `/vs/` and `/fonts/` stay inside their folders.
-- **127.0.0.1 only**: the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
+- **127.0.0.1 only** (for `geam phone`, see above): the server binds `127.0.0.1` unless told otherwise; the container publishes its port on
   `127.0.0.1` only (`-p 127.0.0.1:<port>:7777`).
 - **Read-only mounts**: the repo, the main repo's `.git` (for worktrees) and the virtualenv are mounted
-  `readonly`. Writable: only the review's state folder (`/state`) and the sockets that reach Claude (the session's messaging socket, herdr's).
+  `readonly`. Writable: only the review's state folder (`/state`; the phone list's own in its container) and the sockets that reach Claude (the session's messaging socket, herdr's).
 - **Escaping**: raw HTML in thread text and replies is shown as text; file names, previews, errors and search
   hits are escaped. Hover text from basedpyright goes through Monaco's own (untrusted) markdown renderer.
 - **File links in replies**: a file name in a reply becomes a link only when it is in the repo's file list
@@ -66,7 +103,7 @@ careful permissions, and read what it proposes before you accept it.
   is how you (or Claude) open it. Anyone who can read your terminal or run `docker inspect` (the token is in the
   container's environment) can already act as you.
 - Inside its container the server listens on all interfaces, so other containers on Docker's default bridge
-  can reach it. They still need the token.
+  can reach its port. They need the token, and to ask for it as `127.0.0.1`.
 - The container holds herdr's socket, which can type into any herdr pane. The server only ever prompts the one
   pane that started the review.
 - A search for `amp` or `lt` highlights inside an escaped `&amp;` / `&lt;` and shows it oddly. Cosmetic only:

@@ -6,6 +6,8 @@
 #   geam reply ID [TEXT]  answer a question in thread ID (text from stdin when omitted); from any folder
 #   geam hook prompt|tool|stop  the Claude Code hooks (hooks/hooks.json): hook JSON on stdin
 #   geam open | url       reopen the window | print its address
+#   geam phone            the open reviews on your phone, over your tailnet only (tailscale serve): prints the link
+#   geam phone --pair | --off   a link for one more phone or browser | end phone access, forget the paired phones
 #   geam stop             end the review (threads stay saved)
 #   geam status           list running reviews
 #   geam version          this geam's version, and the image it uses
@@ -234,6 +236,7 @@ cmd_version() {
 # go only when the answer on stdin says yes.
 cmd_uninstall() {
   local bindir=${GEAM_BIN_DIR:-$HOME/.local/bin} names imgs ans
+  phone_off || true
   # a running review holds its image
   names=$(docker ps --filter "name=^geam-" --format '{{.Names}}' || true)
   if [ -n "$names" ]; then
@@ -295,6 +298,163 @@ port_for() {
   echo "$p"
 }
 
+# ---- The reviews on your phone. One list server (src/server/hub.ts, the container geam-phone) on 127.0.0.1 shows
+# the open reviews and passes a paired phone on to them; one `tailscale serve` entry puts it at
+# https://<machine>.<tailnet>.ts.net:<port>, for the tailnet only. The port is chosen once and kept, so the
+# address stays. $PHONE_DIR holds the port, and while phone access is on `origin`, the address: the list server
+# answers to it alone. `origin.off`: tailscale still has to be told that it is over.
+PHONE_DIR="$STATE_ROOT/phone"
+
+# The serve config without its whitespace
+serve_config() { tailscale serve status --json | tr -d ' \t\r\n'; }
+
+# Whether config $1 sends port $2 to the same port here: geam's own entry
+serves_geam() {
+  local re='"[^"]*:'$2'":\{"Handlers":\{([^{}]|\{[^{}]*\})*"/":\{"Proxy":"http://127\.0\.0\.1:'$2'"\}'
+  [[ $1 =~ $re ]]
+}
+
+# Run `tailscale serve $@`; when it fails, say why and what to do. Never sudo.
+tailscale_serve() {
+  local out pid status=0
+  out=$(mktemp)
+  tailscale serve "$@" > "$out" 2>&1 < /dev/null &
+  pid=$!
+  # with Serve not enabled on the tailnet it prints a link and waits for ever
+  for _ in $(seq 1 300); do
+    kill -0 "$pid" 2>/dev/null || break
+    grep -q 'not enabled on your tailnet' "$out" && grep -q 'https://login' "$out" && break
+    sleep 0.1
+  done
+  if kill "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; status=1
+  else wait "$pid" || status=$?; fi
+  if [ "$status" -ne 0 ]; then
+    if grep -qiE 'access denied|--operator' "$out"; then
+      echo "geam: tailscale lets only its operator do this. Run this once, then try again:" >&2
+      echo "  sudo tailscale set --operator=\$USER" >&2
+    elif grep -q 'not enabled on your tailnet' "$out"; then
+      echo "geam: tailscale serve is not enabled on your tailnet. Enable it here, then try again:" >&2
+      echo "  $(grep -oE 'https://login[^[:space:]]+' "$out" | head -1)" >&2
+    else
+      echo "geam: tailscale serve failed:" >&2
+      cat "$out" >&2
+    fi
+  fi
+  rm -f "$out"
+  return "$status"
+}
+
+# Phone access off: the list server goes and the phones' cookies are forgotten first, then tailscale's entry, if it
+# is still geam's. Quiet when it was not on.
+phone_off() {
+  local origin port cfg
+  if [ -f "$PHONE_DIR/origin" ]; then
+    mv -f "$PHONE_DIR/origin" "$PHONE_DIR/origin.off"
+    rm -f "$PHONE_DIR/devices.json" "$PHONE_DIR/pairing.json"
+    docker rm -f geam-phone >/dev/null 2>&1 || true
+  fi
+  [ -f "$PHONE_DIR/origin.off" ] || return 0
+  origin=$(cat "$PHONE_DIR/origin.off")
+  port=${origin##*:}
+  if [[ $port =~ ^[0-9]+$ ]]; then
+    cfg=$(serve_config) || { echo "geam: could not ask tailscale to stop serving $origin; geam phone --off tries again" >&2; return 1; }
+    if serves_geam "$cfg" "$port"; then tailscale_serve --https="$port" --set-path=/ off || return 1; fi
+  fi
+  rm -f "$PHONE_DIR/origin.off"
+  echo "geam: phone access is off ($origin)"
+}
+
+# What tailscale did not let go of last time
+phone_retry_off() { if [ -f "$PHONE_DIR/origin.off" ]; then phone_off >&2 || true; fi; }
+
+# The list server, running, from the image in use: left alone when it is, else started (anew)
+phone_hub() {
+  local origin port
+  origin=$(cat "$PHONE_DIR/origin")
+  port=${origin##*:}
+  [ "$(docker inspect -f '{{.State.Running}} {{.Image}}' geam-phone 2>/dev/null)" = "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ] && return
+  docker rm -f geam-phone >/dev/null 2>&1 || true
+  if port_busy "$port"; then echo "geam: something else listens on port $port, the phone's" >&2; return 1; fi
+  # the host's network, to reach the reviews on 127.0.0.1; it listens there alone. It comes back after a reboot.
+  docker run -d --init --restart unless-stopped --name geam-phone --user "$(id -u):$(id -g)" --network host \
+    -e GEAM_HOST=127.0.0.1 -e GEAM_PORT="$port" -e GEAM_REVIEWS=/reviews -e GEAM_STATE=/state \
+    --mount "type=bind,src=$STATE_ROOT,dst=/reviews,readonly" --mount "type=bind,src=$PHONE_DIR,dst=/state" \
+    --entrypoint bun "$IMAGE" run /app/src/server/hub.ts >/dev/null || return 1
+  for _ in $(seq 1 50); do
+    curl -sf -o /dev/null -H "Host: ${origin#https://}" "http://127.0.0.1:$port/vs/loader.js" && return
+    sleep 0.2
+  done
+  echo "geam: the phone's list server does not answer (docker logs geam-phone)" >&2
+  return 1
+}
+
+# While phone access is on, its link on a line of its own, to tap in the phone's terminal: until a phone is paired
+# (or with --pair) one that pairs it, then the list's address.
+phone_link() {
+  local link
+  [ -f "$PHONE_DIR/origin" ] || return 0
+  phone_hub || return 1
+  if [ -s "$PHONE_DIR/devices.json" ] && [ "${1:-}" != --pair ]; then link="$(cat "$PHONE_DIR/origin")/"
+  else link=$(docker exec geam-phone bun run /app/src/cli.ts pair) || return 1; fi
+  echo "geam: on your phone:"
+  echo "$link"
+}
+
+cmd_phone() {
+  local info host port origin cfg was_on=""
+  case "${1:-}" in
+    ""|--pair) ;;
+    --off)
+      [ -f "$PHONE_DIR/origin" ] || [ -f "$PHONE_DIR/origin.off" ] || { echo "geam: phone access is not on"; return; }
+      phone_off
+      return ;;
+    *) die "usage: geam phone [--pair | --off]" ;;
+  esac
+  command -v tailscale >/dev/null || die "geam phone needs tailscale, on this machine and on the phone: https://tailscale.com/download"
+  info=$(tailscale status --json --peers=false 2>/dev/null | tr -d ' \t\r\n') || info=""
+  [[ $info == *'"BackendState":"Running"'* ]] || die "tailscale is not connected (tailscale up)"
+  [[ $info =~ \"DNSName\":\"([A-Za-z0-9.-]+\.ts\.net)\.?\" ]] || die "this machine has no ts.net name (is MagicDNS on in your tailnet?)"
+  host=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+  mkdir -p "$PHONE_DIR" && chmod 700 "$PHONE_DIR"
+  phone_retry_off
+  cfg=$(serve_config) || die "could not read tailscale's serve config"
+  taken() { case $cfg in *"\"$1\":"*|*":$1\":"*) return 0 ;; esac; return 1; }
+  if [ -s "$PHONE_DIR/port" ]; then port=$(cat "$PHONE_DIR/port")
+  else
+    # beside the reviews' own ports (47100-47899); not one that Funnel could open to the internet
+    port=47900
+    while taken "$port" || port_busy "$port"; do port=$((port + 1)); done
+    echo "$port" > "$PHONE_DIR/port"
+  fi
+  if ! serves_geam "$cfg" "$port" && taken "$port"; then
+    die "tailscale already serves something else on port $port; left as it is (tailscale serve status)"
+  fi
+  need_image
+  origin="https://$host:$port"
+  [ -f "$PHONE_DIR/origin" ] && was_on=1
+  printf '%s\n' "$origin" > "$PHONE_DIR/origin"
+  rm -f "$PHONE_DIR/origin.off"
+  # a phone that is paired stays so when this fails
+  if ! phone_hub || { ! serves_geam "$cfg" "$port" && ! tailscale_serve --bg --yes --https="$port" "http://127.0.0.1:$port"; }; then
+    [ -n "$was_on" ] || phone_off >/dev/null || true
+    exit 1
+  fi
+  # the first visit makes tailscale fetch the certificate, which takes a while: do it now, not on the phone
+  curl -sf -o /dev/null --max-time 60 "$origin/vs/loader.js" ||
+    echo "geam: no answer at $origin from here yet; the first visit can take a minute (the certificate)" >&2
+  phone_link "$@" || die "no link for the phone (docker logs geam-phone)"
+  echo "geam: it shows the open reviews, to devices on your tailnet only. End it with geam phone --off"
+}
+
+cmd_open() {
+  local name failed=""
+  name=$(running_name)
+  open_window "$(url_of "$name" "$STATE_ROOT/${name#geam-}")" || failed=1
+  phone_link || true
+  # without a browser here, the phone's link is the way in
+  [ -z "$failed" ] || [ -f "$PHONE_DIR/origin" ]
+}
+
 cmd_start() {
   local in_herdr=""
   [ "${1:-}" = "--in-herdr" ] && { in_herdr=1; shift; }
@@ -307,11 +467,13 @@ cmd_start() {
   name=$(container_for "$repo")
   dir="$STATE_ROOT/$(key_for "$repo")"
   mkdir -p "$dir"
+  phone_retry_off
 
   if docker ps -q --filter "name=^${name}$" | grep -q .; then
     echo "geam: review already running for $repo"
     echo "geam: $(url_of "$name" "$dir")"
     if [ -n "$in_herdr" ]; then open_in_herdr "$(url_of "$name" "$dir")" "$name"; else open_window "$(url_of "$name" "$dir")" || true; fi
+    phone_link || true
     return
   fi
   need_image
@@ -374,6 +536,7 @@ cmd_start() {
   echo "geam: $url"
   # the review runs either way: when no window opens, the address above is the way in
   if [ -n "$in_herdr" ]; then open_in_herdr "$url" "$name"; else open_window "$url" || true; fi
+  phone_link || true
 }
 
 running_name() {
@@ -575,9 +738,10 @@ case "${1:-}" in
   # a hook never fails Claude's turn: whatever goes wrong, exit 0 (exit 2 would block it)
   hook) shift; cmd_hook "$@" || true; exit 0 ;;
   url) name=$(running_name); url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")" ;;
-  open) name=$(running_name); open_window "$(url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")")" ;;
+  open) cmd_open ;;
   stop) name=$(running_name); docker stop "$name-tb" >/dev/null 2>&1 || true; docker stop "$name" >/dev/null && echo "geam: stopped (threads kept)" ;;
-  status) docker ps --filter "name=^geam-" --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' ;;
+  phone) shift; cmd_phone "$@" ;;
+  status) docker ps --filter "name=^geam-[0-9a-f]{12}" --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' ;;
   build) cmd_build ;;
   pull) cmd_pull ;;
   version|--version) cmd_version ;;

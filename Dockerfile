@@ -26,6 +26,8 @@ COPY --from=js /app /app
 
 # dev: same image plus the tests (used by compose for unit and e2e runs)
 FROM base AS dev
+# openssl makes the browser tests' certificate (HTTPS, as a phone sees the page)
+RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
 
 FROM base AS app
 ENTRYPOINT ["bun", "run", "/app/src/server/main.ts"]

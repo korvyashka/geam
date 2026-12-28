@@ -9,6 +9,8 @@ import { PythonLsp } from "./lsp";
 import { ThreadStore, type Thread } from "./threads";
 import { FixTracker } from "./fix";
 import { changedSince, fingerprint, ViewedStore } from "./viewed";
+import { policy, publicFile, secured } from "./page";
+import { proof } from "./phone";
 import { finished, oneLine, workingOn, type Status } from "./status";
 
 export type Options = {
@@ -32,10 +34,6 @@ export type Options = {
 };
 
 const APP = resolve(import.meta.dir, "../..");
-const MONACO = join(APP, "node_modules/monaco-editor/min");
-const FONTS = join(APP, "node_modules/@fontsource");
-const MASCOT = join(APP, "src/web/mascot");
-const ICON = join(APP, "src/web/icon");
 /** The page's own files: they change exactly when an open page would be out of date. */
 async function pageBuild(): Promise<string> {
   let h = 0n;
@@ -52,26 +50,6 @@ async function pageBuild(): Promise<string> {
  */
 export const cookieName = (token: string) => `geam_${new Bun.CryptoHasher("sha256").update(token).digest("hex").slice(0, 12)}`;
 
-/**
- * The page's policy: scripts, styles, fonts, images and connections from this server only. Above all no image
- * from elsewhere (a reply steered by the code under review could carry data out in its address), no inline
- * script, no framing. Monaco's workers start from a data: URL and load their code from this host by name.
- */
-const policy = (host: string) =>
-  [
-    "default-src 'self'",
-    `script-src 'self' http://${host}`,
-    "worker-src 'self' data: blob:",
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self' data:",
-    "img-src 'self' data:",
-    `connect-src 'self' ws://${host}`,
-    "object-src 'none'",
-    "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-  ].join("; ");
-
 /** Where a path really leads, symlinks followed: the real path of its nearest part that exists, then the rest. */
 function realOf(abs: string): string {
   let head = abs;
@@ -86,6 +64,9 @@ function realOf(abs: string): string {
     head = up;
   }
 }
+
+/** The names this machine's own browser uses. A phone comes through the list server (hub.ts), which uses them too. */
+const HERE = /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/;
 
 const IGNORED = /(^|\/)(\.git|node_modules|__pycache__|\.mypy_cache|\.ruff_cache|\.pytest_cache|\.venv)(\/|$)/;
 
@@ -324,7 +305,7 @@ export async function startServer(o: Options) {
   };
 
   /** What a request with the token gets. */
-  const route = async (req: Request, url: URL, srv: Server<undefined>): Promise<Response | undefined> => {
+  const route = async (req: Request, url: URL, origin: string, srv: Server<undefined>): Promise<Response | undefined> => {
     const p = url.pathname;
     if (p === "/ws") {
       return srv.upgrade(req) ? undefined : new Response("websocket expected", { status: 400 });
@@ -334,7 +315,7 @@ export async function startServer(o: Options) {
         headers: {
           "content-type": "text/html; charset=utf-8",
           "set-cookie": `${cookie}=${o.token}; HttpOnly; SameSite=Strict; Path=/`,
-          "content-security-policy": policy(req.headers.get("host") ?? "127.0.0.1"),
+          "content-security-policy": policy(origin),
         },
       });
     }
@@ -380,37 +361,28 @@ export async function startServer(o: Options) {
     port: o.port,
     hostname: o.host ?? "127.0.0.1",
     async fetch(req, srv) {
+      const host = req.headers.get("host") ?? "";
+      if (!HERE.test(host)) return new Response("forbidden", { status: 403 });
+      const origin = `http://${host}`;
       const url = new URL(req.url);
       const p = url.pathname;
 
-      // Monaco's own files are public library code, the fonts and the mascot public art; everything else needs
-      // the review's token.
-      if (p.startsWith("/vs/")) {
-        const f = Bun.file(join(MONACO, normalize(p).replace(/^\/+/, "")));
-        return (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
-      }
-      // the bundled fonts are public too; the path must stay inside their folder
-      if (p.startsWith("/fonts/")) {
-        const abs = resolve(FONTS, decodeURIComponent(p.slice("/fonts/".length)));
-        const f = Bun.file(abs);
-        return abs.startsWith(FONTS + "/") && (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
-      }
-      // and the mascot and the app icon (the favicon: a browser fetches it on its own, without the cookie)
-      for (const [prefix, dir] of [["/mascot/", MASCOT], ["/icon/", ICON]] as const) {
-        if (!p.startsWith(prefix)) continue;
-        const abs = resolve(dir, decodeURIComponent(p.slice(prefix.length)));
-        const f = Bun.file(abs);
-        return abs.startsWith(dir + "/") && (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
+      // Monaco's own files are public library code, the fonts, the mascot and the icon public art; everything else
+      // needs the review's token.
+      const open = await publicFile(p);
+      if (open) return open;
+      // for the list server, before it sends the token to whatever listens on this port
+      if (p === "/proof") {
+        const n = url.searchParams.get("n") ?? "";
+        return /^[0-9a-f]{32}$/.test(n) ? new Response(proof(o.token, n)) : new Response("bad request", { status: 400 });
       }
       if (!authed(req, url)) return new Response("unauthorized", { status: 401 });
       // The browser sends the review's cookie with requests from any page of the same site, and every app on
       // 127.0.0.1 is the same site: only the page itself may use it. (The cli sends no Origin.)
       const from = req.headers.get("origin");
-      if (from !== null && from !== `${url.protocol}//${req.headers.get("host")}`) return new Response("forbidden", { status: 403 });
-      const res = await route(req, url, srv);
-      res?.headers.set("x-content-type-options", "nosniff");
-      res?.headers.set("referrer-policy", "no-referrer");
-      return res;
+      if (from !== null && from !== origin) return new Response("forbidden", { status: 403 });
+      const res = await route(req, url, origin, srv);
+      return res && secured(res);
     },
     websocket: {
       open: (ws) => {

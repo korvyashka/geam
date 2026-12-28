@@ -199,13 +199,14 @@ describe("bin/geam", () => {
   const script = readFileSync(join(ROOT, "bin/geam"), "utf8");
   const mounts = [...script.matchAll(/--mount "([^"]+)"/g)].map((m) => m[1]);
 
-  test("the repo, its git folder and the venv are mounted read-only; only the state folder and the two sockets to Claude (herdr's, the session's own) are writable", () => {
+  test("the repo, its git folder and the venv are mounted read-only; only the state folders (the review's, the phone list's) and the two sockets to Claude (herdr's, the session's own) are writable", () => {
     const binds = mounts.filter((m) => m.startsWith("type=bind"));
     const writable = binds.filter((m) => !/,readonly$/.test(m));
     expect(binds.find((m) => m.includes("src=$repo,"))).toEndWith(",readonly");
     expect(binds.find((m) => m.includes("src=$common,"))).toEndWith(",readonly");
     expect(binds.find((m) => m.includes("src=$venv,"))).toEndWith(",readonly");
-    expect(writable.map((m) => /dst=([^,]+)/.exec(m)?.[1]).sort()).toEqual(["$CLAUDE_CODE_MESSAGING_SOCKET", "$HERDR_SOCKET_PATH", "/state"]);
+    expect(writable.map((m) => /dst=([^,]+)/.exec(m)?.[1]).sort()).toEqual(["$CLAUDE_CODE_MESSAGING_SOCKET", "$HERDR_SOCKET_PATH", "/state", "/state"]);
+    expect(binds.find((m) => m.includes("src=$STATE_ROOT,"))).toEndWith(",readonly");
     // the terminal-browser pane mounts only herdr's socket
     expect(script.match(/--mount \\"[^"]*"/g)).toEqual(['--mount \\"type=bind,src=\\$HERDR_SOCKET_PATH,dst=\\$HERDR_SOCKET_PATH\\"']);
     // and no mount anywhere else (-v / --volume included)
@@ -221,6 +222,12 @@ describe("bin/geam", () => {
     expect(code).not.toMatch(/\s(-P|--publish-all)\s/);
     expect(published.length).toBeGreaterThan(0);
     for (const p of published) expect(p).toStartWith("127.0.0.1:");
+  });
+
+  test("the phone's list server, on the host's network, listens on 127.0.0.1 only", () => {
+    const run = script.slice(script.indexOf("docker run -d --init --restart"), script.indexOf("/app/src/server/hub.ts"));
+    expect(run).toContain("--network host");
+    expect(run).toContain("-e GEAM_HOST=127.0.0.1 ");
   });
 
   test("the token file is the user's alone", () => {

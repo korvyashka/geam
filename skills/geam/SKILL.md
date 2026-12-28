@@ -31,7 +31,22 @@ review that is already running just reopens the window.
 Other commands: `geam url` (the address, with its token), `geam open`, `geam status`, `geam stop`
 (threads are kept), `geam version`, `geam build` (a source checkout, after pulling new code).
 
-Tell the human in one line that it is open. Don't describe the diff to them; they are about to read it.
+Tell the human in one line that it is open. When `geam start` or `geam open` printed a link under
+"geam: on your phone:", phone access is on, and that link is their way in: end that line with it, exactly as
+printed, whole and not behind other words, so they can tap it in their phone's terminal. Don't describe the diff to them; they are about to read it.
+
+## On their phone
+
+The human may have only a phone: a terminal over SSH, and its browser. When they say so, or ask for the
+review on their phone, run `geam phone` in this session. It turns phone access on, over their tailnet
+only, and prints the link; give it to them as above. It stays on, so later starts print the link by
+themselves. The page it opens lists all open reviews, at an address that never changes.
+
+- The first link pairs their browser, once, within ten minutes. "This browser is not paired" or a used
+  link: run `geam phone --pair` and give them the new one.
+- It stops and asks for something (a link to enable Serve, or a `sudo tailscale set …` command): pass that
+  on as it is. Only they can do it; then run `geam phone` again.
+- `geam phone --off` ends it and unpairs their phones: only when they ask.
 
 ## Answer a question
 
