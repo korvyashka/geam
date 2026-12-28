@@ -39,6 +39,16 @@ test("tap the link: paired, the list; tap a review: the whole page works; later 
   await page.locator("#files .file", { hasText: "util.py" }).click();
   await expect(page.locator(".editor.modified")).toContainText("def greet(name: str) -> str:"); // the diff worker ran
   expect(await csp()).toEqual([]);
+  // and a comment sent from there: plain http, where browsers have no crypto.randomUUID for its id
+  await page.locator("#files .file", { hasText: "main.py" }).click();
+  const box = page.locator(".geam-thread", { hasText: "New" });
+  await box.locator("textarea").fill("a whole thought");
+  await box.locator('[data-act="note"]').click();
+  const kept = page.locator(".geam-thread[data-thread]", { hasText: "a whole thought" });
+  await expect(kept).toHaveCount(1);
+  page.once("dialog", (d) => d.accept());
+  await kept.locator('[data-act="delete"]').click();
+  await expect(kept).toHaveCount(0);
 
   // the other review beside it, without that draft
   await page.goto(`${phone}/r/aaaaaaaaaaaa/`);

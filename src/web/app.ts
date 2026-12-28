@@ -54,12 +54,12 @@ const underPath = /^\/r\/([0-9a-f]+)\//.exec(location.pathname)?.[1];
 /** All reviews share one address there, so what the browser keeps for one review carries its key. */
 const ownKey = (key: string) => (underPath ? `${key}:${underPath}` : key);
 
-async function api(path: string, body?: unknown): Promise<any> {
+async function api(path: string, body?: unknown, signal?: AbortSignal): Promise<any> {
   const r = await fetch(
     path.slice(1), // relative: the page may be under a path
     body === undefined
-      ? { headers: auth }
-      : { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) },
+      ? { headers: auth, signal }
+      : { method: "POST", signal, headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) },
   );
   const j = await r.json().catch(() => ({}));
   if (r.status === 401) throw new Error("401: this window is no longer let in (reopen it with geam open)");
@@ -844,7 +844,7 @@ function addZone(editor: any, key: string, afterLine: number, dom: HTMLElement, 
   wrap.append(dom);
   stopKeys(wrap);
   // as iOS does by itself: a tap on Send leaves the caret in the box, and the keyboard up
-  wrap.addEventListener("mousedown", (e) => phone && (e.target as Element).closest("button") && e.preventDefault());
+  wrap.addEventListener("mousedown", (e) => phone && (e.target as Element).closest("button, .sending") && e.preventDefault());
   for (const ev of ["focusin", "mousedown"]) wrap.addEventListener(ev, () => (lastTouched = key));
   const zone = { afterLineNumber: afterLine, heightInPx: 120, domNode: wrap, suppressMouseDown: false, ...(last && { ordinal: 20000 }) }; // last: below the deleted code
   let zoneId = "";
@@ -905,7 +905,10 @@ function keepText(ta: HTMLTextAreaElement, key: string) {
   ta.addEventListener("input", () => {
     const all = draftTexts.get();
     if (ta.value) all[key] = ta.value;
-    else delete all[key];
+    else {
+      delete all[key];
+      forgetSend(key); // given up: the same words typed again are a new comment
+    }
     draftTexts.set(all);
   });
 }
@@ -913,6 +916,68 @@ function forgetText(key: string) {
   const all = draftTexts.get();
   delete all[key];
   draftTexts.set(all);
+  forgetSend(key);
+}
+
+// ---------- sending: once, however often it is tapped, also when the answer to it is lost ----------
+type Act = "send" | "fix" | "note";
+/** The boxes being sent now, by draft key, and the button that did it. */
+const sending = new Map<string, Act>();
+const SEND_TIMEOUT = 60_000; // a dead connection may never say so
+/**
+ * The id each send without an answer went out with, and what it sent. The same again is a retry and takes the same
+ * id: the server knows whether the first one arrived (src/server/sends.ts). Kept over a reload, as the drafts are.
+ */
+const sendIds = store<Record<string, { what: string; id: string }>>(ownKey("geam.sendIds"), {});
+function forgetSend(key: string) {
+  const all = sendIds.get();
+  if (!all[key]) return;
+  delete all[key];
+  sendIds.set(all);
+}
+/** Not crypto.randomUUID: a phone gets the page over plain http, where browsers do not have it. */
+const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Post a send with its id. A failure leaves the id for the retry; an answer, whatever it says, ends it. */
+async function postSend(key: string, path: string, body: object, what = JSON.stringify([path, body])): Promise<any> {
+  const all = sendIds.get();
+  if (all[key]?.what !== what) sendIds.set({ ...all, [key]: { what, id: newId() } });
+  const { id } = sendIds.get()[key];
+  try {
+    const r = await api(path, { ...body, sendId: id }, AbortSignal.timeout(SEND_TIMEOUT));
+    forgetSend(key);
+    return r;
+  } catch (e) {
+    if ((e as Error).name === "TimeoutError") throw new Error("No answer from geam. Your text is kept: send it again");
+    throw e;
+  }
+}
+
+/** The buttons of the boxes with this draft, as they stand: while it is being sent none sends, and the one pressed says so. */
+function showSending(key: string, root: ParentNode = document) {
+  const act = sending.get(key);
+  for (const ta of root.querySelectorAll<HTMLTextAreaElement>(`textarea[data-draft="${CSS.escape(key)}"]`)) {
+    ta.readOnly = Boolean(act); // not disabled: that would close a phone's keyboard
+    const actions = ta.parentElement!.querySelector(".actions")!;
+    actions.classList.toggle("sending", Boolean(act));
+    for (const b of actions.querySelectorAll<HTMLButtonElement>("button:is([data-act=send], [data-act=fix], [data-act=note], [data-act=cancel])")) {
+      b.disabled = Boolean(act);
+      b.dataset.label ??= b.textContent!;
+      b.textContent = act === b.dataset.act ? "Sending…" : b.dataset.label;
+    }
+  }
+}
+/** Send a box's text, unless it is being sent already. A box drawn again meanwhile shows it too (threadDom, draftDom). */
+async function whileSending(key: string, act: Act, send: () => Promise<void>) {
+  if (sending.has(key)) return;
+  sending.set(key, act);
+  showSending(key);
+  try {
+    await send();
+  } finally {
+    sending.delete(key);
+    showSending(key);
+  }
 }
 
 // ---------- folding: a comment shrinks to its header line (click it; z for every comment in the file) ----------
@@ -1089,30 +1154,35 @@ function threadDom(t: Thread): HTMLElement {
     setFolded([t.id], !el.classList.contains("folded"));
   };
   const ta = el.querySelector(".reply textarea") as HTMLTextAreaElement;
-  keepText(ta, `reply:${t.id}`);
-  const post = async (send: boolean, fix = false) => {
-    const text = ta.value.trim();
-    if (!text) {
-      // nothing typed: send what this thread kept back, or say what to do
-      if (send && t.messages.some((m) => m.author === "you" && m.sent === false)) {
-        const r = await api(`/api/threads/${t.id}/send`, { fix });
-        if (r.sendError) state.sendErrors.set(t.id, r.sendError);
-        else state.sendErrors.delete(t.id);
-        return onThread(r);
+  const key = `reply:${t.id}`;
+  keepText(ta, key);
+  showSending(key, el);
+  const post = (act: Act) =>
+    whileSending(key, act, async () => {
+      const send = act !== "note";
+      const fix = act === "fix";
+      const text = ta.value.trim();
+      let r: any;
+      if (text) {
+        r = await postSend(key, `/api/threads/${t.id}/messages`, { text, send, fix });
+        forgetText(key);
+        // this box, and the one drawn in its place when the comment came over the live connection first
+        for (const x of [ta, ...document.querySelectorAll<HTMLTextAreaElement>(`textarea[data-draft="${key}"]`)]) x.value = "";
+      } else {
+        // nothing typed: send what this thread kept back, or say what to do
+        const kept = t.messages.flatMap((m, i) => (m.author === "you" && m.sent === false ? [i] : []));
+        if (!send || !kept.length) {
+          ta.focus();
+          return toast("Type a reply first");
+        }
+        const path = `/api/threads/${t.id}/send`;
+        r = await postSend(`kept:${t.id}`, path, { fix }, JSON.stringify([path, fix, kept]));
       }
-      ta.focus();
-      return toast("Type a reply first");
-    }
-    const r = await api(`/api/threads/${t.id}/messages`, { text, send, fix });
-    if (r.sendError) state.sendErrors.set(t.id, r.sendError);
-    else state.sendErrors.delete(t.id);
-    ta.value = "";
-    forgetText(`reply:${t.id}`);
-    onThread(r);
-  };
-  el.querySelector<HTMLButtonElement>('[data-act="send"]')!.onclick = () => post(true);
-  el.querySelector<HTMLButtonElement>('[data-act="fix"]')!.onclick = () => post(true, true);
-  el.querySelector<HTMLButtonElement>('[data-act="note"]')!.onclick = () => post(false);
+      if (r.sendError) state.sendErrors.set(t.id, r.sendError);
+      else state.sendErrors.delete(t.id);
+      onSent(r);
+    });
+  for (const act of ["send", "fix", "note"] as const) el.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)!.onclick = () => post(act);
   el.querySelector<HTMLButtonElement>('[data-act="delete"]')!.onclick = async () => {
     if (!confirm(`Delete thread ${t.id}?`)) return;
     await api(`/api/threads/${t.id}/delete`, {});
@@ -1138,7 +1208,7 @@ function threadDom(t: Thread): HTMLElement {
   const dismiss = el.querySelector<HTMLButtonElement>('[data-act="dismiss"]');
   if (dismiss) dismiss.onclick = async () => onThread(await api(`/api/threads/${t.id}/dismiss`, {}));
   ta.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) post(true);
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) post("send");
   });
   return el;
 }
@@ -1164,35 +1234,36 @@ function draftDom(editor: any, side: Side, path: string, line: number, endLine: 
     </div>`;
   const ta = el.querySelector("textarea")!;
   const d: NewDraft = { path, side, line, endLine };
-  keepText(ta, newKey(d));
+  const key = newKey(d);
+  keepText(ta, key);
+  showSending(key, el);
   const close = () => {
-    newDrafts.set(newDrafts.get().filter((x) => newKey(x) !== newKey(d)));
-    forgetText(newKey(d));
-    removeZone(editor, newKey(d));
+    newDrafts.set(newDrafts.get().filter((x) => newKey(x) !== key));
+    forgetText(key);
+    removeZone(editor, key);
   };
-  const post = async (send: boolean, fix = false) => {
-    const text = ta.value.trim();
-    if (!text) {
-      ta.focus();
-      return toast("Type a comment first");
-    }
-    const t = await api("/api/threads", { path, side, line, endLine, text, send, fix });
-    if (t.sendError) state.sendErrors.set(t.id, t.sendError);
-    close();
-    onThread(t);
-    // the saved comment keeps its place on screen (it can sit below other comments on the same line)
-    requestAnimationFrame(() => revealZone(editor, t.id));
-    setTimeout(() => revealZone(editor, t.id), 150);
-  };
+  const post = (act: Act) =>
+    whileSending(key, act, async () => {
+      const text = ta.value.trim();
+      if (!text) {
+        ta.focus();
+        return toast("Type a comment first");
+      }
+      const t = await postSend(key, "/api/threads", { path, side, line, endLine, text, send: act !== "note", fix: act === "fix" });
+      if (t.sendError) state.sendErrors.set(t.id, t.sendError);
+      close();
+      onSent(t);
+      // the saved comment keeps its place on screen (it can sit below other comments on the same line)
+      requestAnimationFrame(() => revealZone(editor, t.id));
+      setTimeout(() => revealZone(editor, t.id), 150);
+    });
   el.querySelector<HTMLButtonElement>('[data-act="cancel"]')!.onclick = close;
-  el.querySelector<HTMLButtonElement>('[data-act="send"]')!.onclick = () => post(true);
-  el.querySelector<HTMLButtonElement>('[data-act="fix"]')!.onclick = () => post(true, true);
-  el.querySelector<HTMLButtonElement>('[data-act="note"]')!.onclick = () => post(false);
+  for (const act of ["send", "fix", "note"] as const) el.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)!.onclick = () => post(act);
   ta.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) post(true);
-    if (e.key === "Escape") close();
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) post("send");
+    if (e.key === "Escape" && !sending.has(key)) close();
   });
-  if (!phone && fingerDraft?.key !== newKey(d)) setTimeout(() => ta.focus(), 0);
+  if (!phone && fingerDraft?.key !== key) setTimeout(() => ta.focus(), 0);
   return el;
 }
 
@@ -1478,23 +1549,47 @@ function onThread(t: Thread) {
   renderFinish();
 }
 
+/** The answer to a send. On a slow connection the live one can be ahead of it, with Claude's reply: that stays. */
+function onSent(t: Thread) {
+  const now = state.threads.get(t.id);
+  onThread(now && now.messages.length > t.messages.length ? now : t);
+}
+
 // ---------- Finish review: every comment kept back goes to Claude in one message ----------
 function renderFinish() {
   renderTnav();
   renderMascot();
   const n = [...state.threads.values()].reduce((k, t) => k + t.messages.filter((m) => m.author === "you" && m.sent === false).length, 0);
-  $("#finish").textContent = n ? `Finish review (${n})` : "Finish review";
-  $('#touchbar [data-do="finish"]').textContent = $("#finish").textContent;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#finish, #touchbar [data-do="finish"]')) {
+    b.textContent = finishing ? "Sending…" : n ? `Finish review (${n})` : "Finish review";
+    b.disabled = finishing;
+  }
   $("#finish").title = n ? `Send the ${n} comment${n === 1 ? "" : "s"} not sent yet to Claude, in one message` : "Tell Claude the review is done";
 }
 
+let finishing = false;
+/** A finish without an answer: its id, and the comments it was for. */
+let unfinished: { id: string; kept: string[] } | null = null;
 async function finishReview() {
-  const r = await api("/api/finish", {});
-  if (r.sendError) return toast(`Not sent: ${r.sendError}`, true);
-  for (const t of (await api("/api/threads")).threads) state.threads.set(t.id, t);
-  renderThreads();
+  if (finishing) return;
+  finishing = true;
   renderFinish();
-  toast(r.count ? `Sent ${r.count} comment${r.count === 1 ? "" : "s"} to Claude` : "Told Claude the review is finished");
+  try {
+    const kept = [...state.threads.values()].flatMap((t) => t.messages.flatMap((m, i) => (m.author === "you" && m.sent === false ? [`${t.id}:${i}`] : [])));
+    // a retry when nothing was added since (fewer: the first one arrived, and the live connection said so)
+    if (!unfinished || kept.some((k) => !unfinished!.kept.includes(k))) unfinished = { id: newId(), kept };
+    const r = await api("/api/finish", { sendId: unfinished.id }, AbortSignal.timeout(SEND_TIMEOUT));
+    unfinished = null;
+    if (r.sendError) return toast(`Not sent: ${r.sendError}`, true);
+    for (const t of (await api("/api/threads", undefined, AbortSignal.timeout(SEND_TIMEOUT))).threads) state.threads.set(t.id, t);
+    renderThreads();
+    toast(r.count ? `Sent ${r.count} comment${r.count === 1 ? "" : "s"} to Claude` : "Told Claude the review is finished");
+  } catch (e) {
+    throw (e as Error).name === "TimeoutError" ? new Error("No answer from geam: try Finish review again") : e;
+  } finally {
+    finishing = false;
+    renderFinish();
+  }
 }
 
 function toast(text: string, bad = false) {

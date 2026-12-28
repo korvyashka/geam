@@ -47,6 +47,9 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Fixed
 
+- A send goes out once, however many times it is tapped on a slow connection: a comment, a reply, a kept-back comment
+  and Finish review. The button says "Sending…" and waits for the answer, and so does Ctrl+Enter. When no answer comes
+  the text stays, and sending it again does not double what had arrived after all.
 - Opening another file while the page refreshes after an edit on disk keeps that file and its cursor: the refresh no
   longer brings the old file, or its cursor, back.
 - On a phone, the reply box no longer scrolls out of sight above the screen when the keyboard opens.
