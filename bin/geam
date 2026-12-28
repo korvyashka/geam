@@ -5,7 +5,8 @@
 #   geam start --in-herdr [BASE]   the same, shown in a herdr pane beside this one (terminal-browser)
 #   geam reply ID [TEXT]  answer a question in thread ID (text from stdin when omitted); from any folder
 #   geam hook prompt|tool|stop  the Claude Code hooks (hooks/hooks.json): hook JSON on stdin
-#   geam open | url       reopen the window | print its address
+#   geam open | url       reopen the window (no review here: the list) | print its address
+#   geam list             the open reviews in a window of their own; a click opens one
 #   geam phone            the open reviews on your phone, at the address GEAM_LISTEN sets: prints the link
 #   geam phone --pair | --off   a link for one more phone or browser | end phone access, forget the paired phones
 #   geam stop             end the review (threads stay saved)
@@ -249,6 +250,7 @@ cmd_version() {
 cmd_uninstall() {
   local bindir=${GEAM_BIN_DIR:-$HOME/.local/bin} names imgs ans
   phone_off || true
+  if [ -d "$LIST_DIR" ]; then docker rm -f "$(list_name)" >/dev/null 2>&1 || true; fi
   # a running review holds its image
   names=$(docker ps --filter "name=^geam-" --format '{{.Names}}' || true)
   if [ -n "$names" ]; then
@@ -258,6 +260,7 @@ cmd_uninstall() {
     docker rm -f $names >/dev/null 2>&1 || true
     echo "geam: stopped the running reviews (their threads are kept)"
   fi
+  if [ -d "$LIST_DIR" ]; then docker network rm "$(list_name)" >/dev/null 2>&1 || true; fi
   imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' | while read -r i; do
     case $i in geam:*|geam-tb:*|"$REGISTRY"/geam:*|"$REGISTRY"/geam-tb:*) echo "$i" ;; esac
   done)
@@ -310,6 +313,71 @@ port_for() {
   echo "$p"
 }
 
+# A docker network that the reviews of this state folder are on, for a list server to reach them by name.
+reviews_network() {
+  local n
+  docker network inspect "$1" >/dev/null 2>&1 || docker network create "$1" >/dev/null || return 1
+  for n in $(docker ps --filter "name=^geam-[0-9a-f]{12}$" --format '{{.Names}}'); do
+    # fails when it is connected already
+    [ ! -d "$STATE_ROOT/${n#geam-}" ] || docker network connect "$1" "$n" >/dev/null 2>&1 || true
+  done
+}
+
+# Whether the list server $1 runs, from the image in use, published at $2 (<address>:<port>)
+list_server_runs() {
+  [ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$1" 2>/dev/null)" = \
+    "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) $2" ]
+}
+
+# ---- The open reviews on this machine. One list server (src/server/desk.ts) on 127.0.0.1 gives a review's page its
+# Reviews menu and `geam list` its page. Its container and docker network are named after the state folder, so
+# another state folder has its own. $LIST_DIR holds its token and its port, which are kept; each running review gets
+# the port in a file `list` of its own state folder, where its page looks.
+LIST_DIR="$STATE_ROOT/list"
+list_name() { echo "geam-list-$(key_for "$STATE_ROOT")"; }
+list_url() { echo "http://127.0.0.1:$(cat "$LIST_DIR/port")/?t=$(cat "$LIST_DIR/token")"; }
+
+# The list server, running: left alone when it is, else started (anew). One geam at a time does this.
+list_server() {
+  mkdir -p "$LIST_DIR"
+  (
+    flock -w 30 9 2>/dev/null || true
+    name=$(list_name)
+    [ -s "$LIST_DIR/token" ] || (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$LIST_DIR/token")
+    port=$(cat "$LIST_DIR/port" 2>/dev/null || echo 47901) # beside the reviews' own (47100-47899) and the phone's
+    [[ $port =~ ^[0-9]+$ ]] || port=47901
+    if ! reviews_network "$name"; then exit 1; fi
+    if ! list_server_runs "$name" "127.0.0.1:$port"; then
+      docker rm -f "$name" >/dev/null 2>&1 || true
+      while port_busy "$port"; do port=$((port + 1)); done
+      docker run -d --rm --init --name "$name" --user "$(id -u):$(id -g)" --network "$name" \
+        -p "127.0.0.1:$port:$port" -e GEAM_PORT="$port" -e GEAM_REVIEWS=/reviews \
+        --mount "type=bind,src=$STATE_ROOT,dst=/reviews,readonly" \
+        --entrypoint bun "$IMAGE" run /app/src/server/desk.ts >/dev/null || { docker rm -f "$name" >/dev/null 2>&1; exit 1; }
+      echo "$port" > "$LIST_DIR/port"
+    fi
+    for n in $(docker ps --filter "name=^geam-[0-9a-f]{12}$" --format '{{.Names}}'); do
+      [ ! -d "$STATE_ROOT/${n#geam-}" ] || echo "$port" > "$STATE_ROOT/${n#geam-}/list"
+    done
+  ) 9> "$LIST_DIR/lock" && return
+  echo "geam: could not start the list of open reviews" >&2
+  return 1
+}
+
+cmd_list() {
+  local url
+  need_image
+  list_server || exit 1
+  url=$(list_url)
+  for _ in $(seq 1 50); do
+    curl -sf --noproxy '*' -o /dev/null --max-time 5 "${url%%\?*}vs/loader.js" && break
+    sleep 0.2
+  done
+  echo "geam: the open reviews:"
+  echo "$url"
+  open_window "$url"
+}
+
 # ---- The reviews on your phone. One list server (src/server/hub.ts, the container geam-phone) shows the open
 # reviews and passes a paired phone on to them. Docker publishes it on the one address of this machine that
 # GEAM_LISTEN names, and nowhere else: http://<address>:<port>. It reaches the reviews over a docker network of
@@ -339,7 +407,7 @@ phone_off() {
 # The list server, running, from the image in use, at the saved address, let through to the reviews that run: left
 # alone when it is, else started (anew)
 phone_hub() {
-  local origin ip port n
+  local origin ip port
   origin=$(cat "$PHONE_DIR/origin")
   port=${origin##*:}
   ip=${origin#http://}
@@ -348,13 +416,8 @@ phone_hub() {
     echo "geam: the phone's address ($origin) is damaged; run geam phone again" >&2
     return 1
   fi
-  docker network inspect geam-phone >/dev/null 2>&1 || docker network create geam-phone >/dev/null || return 1
-  for n in $(docker ps --filter "name=^geam-[0-9a-f]{12}$" --format '{{.Names}}'); do
-    # fails when it is connected already
-    [ ! -d "$STATE_ROOT/${n#geam-}" ] || docker network connect geam-phone "$n" >/dev/null 2>&1 || true
-  done
-  [ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' geam-phone 2>/dev/null)" = \
-    "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) $ip:$port" ] && return
+  reviews_network geam-phone || return 1
+  list_server_runs geam-phone "$ip:$port" && return
   docker rm -f geam-phone >/dev/null 2>&1 || true
   # it comes back after a reboot
   if ! docker run -d --init --restart unless-stopped --name geam-phone --user "$(id -u):$(id -g)" --network geam-phone \
@@ -424,8 +487,16 @@ cmd_phone() {
 }
 
 cmd_open() {
-  local name failed=""
-  name=$(running_name)
+  local repo name="" failed=""
+  repo=$(git rev-parse --show-toplevel 2>/dev/null) && name=$(container_for "$repo")
+  if [ -z "$name" ] || ! docker ps -q --filter "name=^${name}$" | grep -q .; then
+    echo "geam: no review running here (geam start)"
+    cmd_list || failed=1
+    phone_show || true
+    [ -z "$failed" ] || [ -f "$PHONE_DIR/origin" ]
+    return
+  fi
+  list_server || true
   open_window "$(url_of "$name" "$STATE_ROOT/${name#geam-}")" || failed=1
   phone_show || true
   # without a browser here, the phone's link is the way in
@@ -448,6 +519,7 @@ cmd_start() {
   if docker ps -q --filter "name=^${name}$" | grep -q .; then
     echo "geam: review already running for $repo"
     echo "geam: $(url_of "$name" "$dir")"
+    list_server || true
     if [ -n "$in_herdr" ]; then open_in_herdr "$(url_of "$name" "$dir")" "$name"; else open_window "$(url_of "$name" "$dir")" || true; fi
     phone_show || true
     return
@@ -510,6 +582,7 @@ cmd_start() {
   else echo "geam: no Claude session to send questions to: run geam start from Claude Code (or a herdr pane)"; fi
   echo "geam: answer one with:  geam reply <id> <<'EOF' ... EOF"
   echo "geam: $url"
+  list_server || true # before the window: the page looks for it as it loads
   # the review runs either way: when no window opens, the address above is the way in
   if [ -n "$in_herdr" ]; then open_in_herdr "$url" "$name"; else open_window "$url" || true; fi
   phone_show || true
@@ -715,6 +788,7 @@ case "${1:-}" in
   hook) shift; cmd_hook "$@" || true; exit 0 ;;
   url) name=$(running_name); url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")" ;;
   open) cmd_open ;;
+  list) cmd_list ;;
   stop) name=$(running_name); docker stop "$name-tb" >/dev/null 2>&1 || true; docker stop "$name" >/dev/null && echo "geam: stopped (threads kept)" ;;
   phone) shift; cmd_phone "$@" ;;
   status) docker ps --filter "name=^geam-[0-9a-f]{12}" --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' ;;

@@ -43,7 +43,7 @@ function machine() {
   ps) case "$*" in *--format*) ;; *) echo 0123456789ab ;; esac ;;
   port) echo 127.0.0.1:47123 ;;
   image) cat "${home}/image.id" ;;
-  run) tar -C "${image}" -c . ;;
+  run) [[ "$*" != *geam-list-* ]] || exit 0; tar -C "${image}" -c . ;;
 esac`,
   );
   stub("google-chrome");
@@ -187,7 +187,7 @@ describe("the desktop's caches", () => {
 });
 
 describe("an installed geam (one file, no repo): the icons come from its image", () => {
-  const runs = (l: string[]) => l.filter((x) => x.startsWith("docker run "));
+  const runs = (l: string[]) => l.filter((x) => x.startsWith("docker run ") && !x.includes("--name geam-list-"));
 
   test("once; again only for another image or a missing file", async () => {
     const m = machine();

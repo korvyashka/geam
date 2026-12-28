@@ -46,13 +46,25 @@ body.claude-answering #mascot .walk { display: block; }
 @keyframes geam-status-fade { to { opacity: 0; } }
 #top .spacer { flex: 1; }
 #branch { color: var(--muted); font-family: var(--mono); font-size: 12px; background: var(--surface); border: 1px solid var(--soft); border-radius: 999px; padding: 2px 10px; }
-.font button, #theme, #help-btn {
+.font button, #theme, #help-btn, #reviews-btn {
   background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; cursor: pointer;
   height: 28px; padding: 0 10px; font-size: 12px;
 }
-.font button:hover, #theme:hover, #help-btn:hover { border-color: var(--accent); }
+.font button:hover, #theme:hover, #help-btn:hover, #reviews-btn:hover, #reviews-btn[aria-expanded="true"] { border-color: var(--accent); }
 .font { display: inline-flex; gap: 4px; }
 #help-btn { width: 28px; padding: 0; font-weight: 700; }
+#reviews-btn { flex: none; }
+/* the open reviews (server/row.ts): this window's one is quiet, one where Claude answered stands out */
+#reviews { position: fixed; z-index: 95; width: min(480px, calc(100vw - 16px)); max-height: 70vh; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 48px var(--shadow); padding: 6px; font-size: 13px; }
+#reviews ul { list-style: none; margin: 0; padding: 0; }
+#reviews p { margin: 0; padding: 8px 10px; color: var(--muted); }
+#reviews a { display: block; padding: 8px 10px; border-radius: 8px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; outline: none; }
+#reviews a:hover, #reviews a:focus { background: var(--sel); }
+#reviews small { display: block; color: var(--muted); }
+#reviews .open { float: right; margin-left: 12px; color: var(--muted); }
+#reviews .waiting a { box-shadow: inset 3px 0 0 var(--claude); }
+#reviews .answered { background: var(--claude); color: var(--bg); border-radius: 999px; padding: 1px 8px; font-weight: 700; font-size: 11px; }
+#reviews .here b { color: var(--accent); }
 .toggle { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .toggle input { accent-color: var(--accent); }
 .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
@@ -280,7 +292,7 @@ body.claude-answering #mascot .walk { display: block; }
 .phone.drawer #scrim { display: block; position: fixed; inset: 0; z-index: 80; background: color-mix(in srgb, var(--bg) 60%, transparent); }
 .phone #top { flex: none; height: auto; flex-wrap: wrap; padding: 10px; gap: 8px; }
 .phone #top .spacer, .phone #top .toggle, .phone #tnav, .phone #finish { display: none; }
-.phone #theme, .phone .font button, .phone #help-btn, .phone #search-btn { height: 40px; min-width: 40px; }
+.phone #theme, .phone .font button, .phone #help-btn, .phone #reviews-btn, .phone #search-btn { height: 40px; min-width: 40px; }
 .phone #search-btn { display: block; background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 0 10px; font-size: 13px; }
 .phone #files { overscroll-behavior: contain; }
 .phone #files .dir { padding: 10px 12px 6px; }

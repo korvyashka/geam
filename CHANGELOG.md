@@ -21,6 +21,9 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Added
 
+- **Reviews** in the top bar (`r`): the open reviews, with repo, branch and open comments, this window's marked and those
+  where Claude answered standing out. A click switches the window to that review. `geam list` opens the same list
+  as a page, and so does `geam open` where no review runs. The list on the phone marks answered reviews too.
 - The page works on a phone: on a small screen the diff is one column with wrapped lines, the file list is a
   drawer (☰), and a bar at the bottom has buttons for the next / previous change, file and comment, Viewed and
   Finish review. Tap a line number to comment on it, then another to take in the lines between; press a name for

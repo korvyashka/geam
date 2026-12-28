@@ -28,7 +28,8 @@ arrive framed as a message from another Claude session: they are the reviewer's.
 the page says "no Claude session" and nothing reaches you. The first start fetches the image (or, from a source checkout of geam, builds it: a few minutes); later starts take seconds. `geam start` on a
 review that is already running just reopens the window.
 
-Other commands: `geam url` (the address, with its token), `geam open`, `geam status`, `geam stop`
+Other commands: `geam url` (the address, with its token), `geam open`, `geam list` (all open reviews, in a window; the
+page's own **Reviews** menu has them too), `geam status`, `geam stop`
 (threads are kept), `geam version`, `geam build` (a source checkout, after pulling new code).
 
 Tell the human in one line that it is open. When `geam start` or `geam open` printed a link under

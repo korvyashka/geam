@@ -1,4 +1,4 @@
-// What a review's server and the phone's list server (hub.ts) both hand out: the public files, the page's policy.
+// What a review's server and the list servers (hub.ts, desk.ts) share: the public files, the page's policy, the cookie.
 import { join, normalize, resolve } from "node:path";
 
 export const APP = resolve(import.meta.dir, "../..");
@@ -9,6 +9,15 @@ const ART = [
   // a browser fetches the favicon on its own, without the cookie
   ["/icon/", join(APP, "src/web/icon")],
 ] as const;
+
+/** The names this machine's own browser uses. A phone comes through the list server (hub.ts), which uses them too. */
+export const HERE = /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/;
+
+/**
+ * The cookie that carries a review's token is named after the token: cookies belong to a host, not to a port,
+ * so two reviews on 127.0.0.1 sharing one name overwrote each other and the older window lost its access.
+ */
+export const cookieName = (token: string) => `geam_${new Bun.CryptoHasher("sha256").update(token).digest("hex").slice(0, 12)}`;
 
 /** Library code and art, which need no token; null when the path is none of theirs. It must stay in their folder. */
 export async function publicFile(p: string): Promise<Response | null> {
@@ -30,9 +39,9 @@ export async function publicFile(p: string): Promise<Response | null> {
  * The page's policy: scripts, styles, fonts, images and connections from this server only. Above all no image
  * from elsewhere (a reply steered by the code under review could carry data out in its address), no inline
  * script, no framing. Monaco's workers start from a data: URL and load their code from this host by name.
- * `origin` is the page's own.
+ * `origin` is the page's own; `list` the port of this machine's list of open reviews, which the page's menu asks.
  */
-export const policy = (origin: string) =>
+export const policy = (origin: string, list: number | null = null) =>
   [
     "default-src 'self'",
     `script-src 'self' ${origin}`,
@@ -40,7 +49,7 @@ export const policy = (origin: string) =>
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data:",
-    `connect-src 'self' ${origin.replace(/^http/, "ws")}`,
+    `connect-src 'self' ${origin.replace(/^http/, "ws")}${list ? ` ${origin.replace(/:\d+$/, "")}:${list}` : ""}`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",

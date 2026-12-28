@@ -278,6 +278,7 @@ function machine() {
     "docker",
     `#!/usr/bin/env bash
 echo "docker $*" >> "${files.log}"
+[[ "$*" != *geam-list-* ]] || exit 0 # this machine's own list: desk.test.ts
 case "$1 $2" in
   "image inspect") echo sha256:new ;;
   "network inspect") [ -e "${files.net}" ] || exit 1; echo "geam-${key} " ;;
@@ -315,9 +316,9 @@ exit 0
     });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     const log = existsSync(files.log) ? readFileSync(files.log, "utf8").trim().split("\n") : [];
-    /** the list server's starts, and every address a port was published on */
+    /** the list server's starts, and every address a port was published on (this machine's own list: desk.test.ts) */
     const starts = log.filter((l) => l.startsWith("docker run") && l.includes("--name geam-phone"));
-    const published = log.filter((l) => l.startsWith("docker run")).flatMap((l) => [...l.matchAll(/ (?:-p|--publish)[ =](\S+)/g)].map((m) => m[1]));
+    const published = log.filter((l) => l.startsWith("docker run") && !l.includes("--name geam-list-")).flatMap((l) => [...l.matchAll(/ (?:-p|--publish)[ =](\S+)/g)].map((m) => m[1]));
     return { out, err, code, log, starts, published, links: out.split("\n").filter((l) => /^http:\/\/[0-9.]+:\d+\//.test(l)) };
   };
   /** The files of phone access that are there, the port's aside (it stays, so the address does). */
@@ -392,7 +393,7 @@ describe("geam phone", () => {
     }
     expect((await m.run("start")).starts).toEqual([]);
     await m.run("phone", "--off");
-    expect((await m.run("start")).log.filter((l) => l.includes("geam-phone"))).toEqual([]);
+    expect((await m.run("start")).log.filter((l) => /geam-phone( |$)/.test(l))).toEqual([]);
     expect((await m.run("phone")).links).toEqual([`${PHONE}/pair#c0de`]);
   });
 

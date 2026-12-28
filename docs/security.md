@@ -2,7 +2,7 @@
 
 What geam guards against, what the security pass (release plan, step 5) found, and what it leaves to you.
 Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `markdown.test.ts`,
-`phone.test.ts`, and `test/e2e/security.spec.ts` and `phone.spec.ts` in a real browser.
+`phone.test.ts`, `desk.test.ts`, and `test/e2e/security.spec.ts`, `desk.spec.ts` and `phone-access.spec.ts` in a real browser.
 
 ## The model
 
@@ -23,6 +23,22 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 | No Content-Security-Policy; an inline script in the page. | Any HTML that got through would run. | CSP: scripts, styles, fonts, images and connections from this server only, no inline script (it moved to `/boot.js`), no framing, no plugins. Plus `nosniff` and `Referrer-Policy: no-referrer` (the address holds the token). |
 | A symlink in the branch was followed out of the repo (`leak.txt -> /state/token`, `/proc/self/environ`, …). | The page shows files outside the repo. | `safePath` resolves symlinks: the real path must be inside the repo or an installed-packages folder. |
 | The code a comment is on was not in the question; once in, hostile code could address Claude or forge geam's own lines. | Prompt injection. | Quoted as data, see below. |
+
+## The list of open reviews
+
+A small server of its own (the container `geam-list-<state folder's key>`, published on `127.0.0.1` only) lists the
+open reviews for the page's Reviews menu and for `geam list`. It starts with a review and runs until a reboot or
+`geam uninstall`.
+
+- **Who gets in.** It needs its own token (random, in `~/.local/state/geam/list/token`, mode 600), or the cookie of any review: a browser
+  that has one has shown that review's token. Everything else is `401`, with no data.
+- **Other pages on `127.0.0.1`** get those cookies sent along too, so an `Origin` that is not the list's own is refused
+  (403). One exception: the list's data may be read by the page of a review that is running, checked by its port.
+- **What it says**: each review's repo, folder, branch and number of open comments. No token is in it: a click goes
+  through the list server (`/go/<key>`), which sends the browser on to that review's address. A page may ask only
+  this one port besides its own server (`connect-src`).
+- Like the phone's, it reaches the reviews over a docker network that holds only them, has geam's state folder mounted
+  read-only, answers to `127.0.0.1` and `localhost` alone, and sends a review's token only to what proves that it has it.
 
 ## On your phone
 

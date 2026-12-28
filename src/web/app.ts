@@ -5,6 +5,7 @@ import { fileIndex as treeIndex, type FileIndex } from "./filelinks";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
 import { wireTouch } from "./touch";
+import { reviewRow, type Review } from "../server/row";
 import { statusLine, type Status } from "../server/status";
 
 declare const monaco: any;
@@ -424,7 +425,7 @@ const HELP: [string, [string, string][]][] = [
   ["Reading", [["Next change", "n"], ["Previous change", "p"], ["Next file", "]"], ["Previous file", "["], ["Go to definition", "Ctrl+click"], ["Signature and docs", "~hover the name"], ["Every use of a name", "Shift+F12"], ["Back", "Alt+←"], ["Forward", "Alt+→"], ["Back / forward by mouse", "~the side buttons"]]],
   ["Finding", [["Open any file", "Ctrl+P"], ["Search the repo", "Ctrl+Shift+F"], ["Filter the file list, as fuzzily as Ctrl+P", "~the box above the files"]]],
   ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Close a new comment", "Esc"]]],
-  ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["These controls", "?"]]],
+  ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["Open reviews: switch to another", "r"], ["These controls", "?"]]],
 ];
 /** On a phone these come first. */
 const TOUCH: (typeof HELP)[number] = ["By touch", [["Comment on a line", "~tap its number"], ["On several lines", "~then tap the last one's number"], ["Go to definition, comment on a name", "~press it for a moment"], ["Files, search, theme, text size", "~☰"], ["Show hidden lines", "~tap their row"], ["Fold / unfold a comment", "~tap its header"]]];
@@ -451,6 +452,57 @@ function showHelp(on: boolean) {
     };
   }
   el.hidden = !on;
+}
+
+// ---------- the open reviews: this window switches to the one you click (src/server/desk.ts) ----------
+/** The list's address, by the name this page uses for this machine; "" when there is none, and on a phone's own list. */
+let listAt = "";
+function wireReviews(port: number | null) {
+  if (!port || underPath) return;
+  listAt = `http://${location.hostname}:${port}`;
+  const btn = $("#reviews-btn");
+  btn.hidden = false;
+  btn.onclick = () => showReviews($("#reviews").hidden);
+  window.addEventListener("pointerdown", (e) => {
+    if (!(e.target as HTMLElement).closest?.("#reviews, #reviews-btn")) showReviews(false);
+  }, true);
+  $("#reviews").onkeydown = (e) => {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const rows = [...$("#reviews").querySelectorAll<HTMLElement>("a")];
+    rows[(rows.indexOf(document.activeElement as HTMLElement) + step + rows.length) % rows.length]?.focus();
+  };
+}
+function showReviews(on: boolean) {
+  const el = $("#reviews");
+  if (!listAt || el.hidden === !on) return;
+  const btn = $("#reviews-btn");
+  btn.setAttribute("aria-expanded", String(on));
+  el.hidden = !on;
+  if (!on) return;
+  el.innerHTML = `<p>Looking…</p>`;
+  const place = () => {
+    const b = btn.getBoundingClientRect();
+    el.style.top = `${b.bottom + 6}px`;
+    el.style.left = `${Math.max(8, Math.min(b.left, innerWidth - el.offsetWidth - 8))}px`;
+  };
+  place();
+  // the browser's cookie for this review lets it in
+  fetch(`${listAt}/reviews.json`, { credentials: "include" })
+    .then(async (r) => {
+      if (!r.ok) throw new Error(`${r.status}`);
+      const { reviews } = (await r.json()) as { reviews: Review[] };
+      el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : `${listAt}/go/${r.key}`)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
+      const here = el.querySelector<HTMLElement>(".here a");
+      if (here) here.onclick = (e) => {
+        e.preventDefault();
+        showReviews(false);
+      };
+      if (!el.hidden) (el.querySelector<HTMLElement>("li:not(.here) a") ?? here)?.focus();
+    })
+    .catch(() => (el.innerHTML = "<p>The list does not answer. Run <code>geam list</code> to start it again.</p>"))
+    .finally(place);
 }
 
 /** Single keys work only while reading: never while typing in a box. */
@@ -1690,9 +1742,11 @@ window.addEventListener("unhandledrejection", (e) => {
   sel.onchange = () => setTheme(sel.value);
   setTheme(theme);
   $("#help-btn").onclick = () => showHelp(true);
+  wireReviews(info.list ?? null);
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && !$("#help").hidden) return showHelp(false);
+    if (e.key === "Escape" && !$("#reviews").hidden) return showReviews(false);
     if (typing(e) || $("#palette").style.display === "block") return;
     const k = e.key;
     if (k === "?") showHelp(true);
@@ -1700,6 +1754,7 @@ window.addEventListener("unhandledrejection", (e) => {
     else if (k === "c") commentOnSelection();
     else if (k === "t" || k === "T") stepThread(k === "t" ? 1 : -1);
     else if (k === "z") toggleFoldAll();
+    else if (k === "r" && listAt) showReviews($("#reviews").hidden);
     else if (k === "]") stepFile(1);
     else if (k === "[") stepFile(-1);
     else return;

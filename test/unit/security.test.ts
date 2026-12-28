@@ -217,11 +217,11 @@ describe("bin/geam", () => {
   });
 
   // what the commands really publish, for addresses of every kind: phone.test.ts
-  test("ports are published on 127.0.0.1 (the review) and the one address the user set (the phone's list) only", () => {
+  test("ports are published on 127.0.0.1 (a review, the list) and the one address the user set (the phone's list) only", () => {
     const code = script.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
     const published = [...code.matchAll(/\s(?:-p|--publish)[ =]"?([^"\s]+:[^"\s]+)/g)].map((m) => m[1]);
     expect(code).not.toMatch(/\s(-P|--publish-all)\s/);
-    expect(published.sort()).toEqual(["$ip:$port:$port", "127.0.0.1:$port:7777"]);
+    expect(published.sort()).toEqual(["$ip:$port:$port", "127.0.0.1:$port:$port", "127.0.0.1:$port:7777"]);
     const hub = code.slice(code.indexOf("phone_hub() {"), code.indexOf("phone_link() {"));
     expect(hub).not.toContain("--network host");
     expect(hub.indexOf('is_ipv4 "$ip"')).toBeGreaterThan(0);
