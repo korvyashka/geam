@@ -19,6 +19,7 @@
 <body>
   <header id="top">
     <span class="brand"><span id="mascot" title="geam"><img src="/mascot/geam-32.png" srcset="/mascot/geam-32.png 1x, /mascot/geam-64.png 2x" width="32" height="32" alt="" /><span class="walk"></span></span>geam</span>
+    <button id="reviews-btn" title="The open reviews (r)" aria-haspopup="true" aria-expanded="false" hidden>Reviews ▾</button>
     <span id="branch"></span>
     <span id="status" aria-live="polite"></span>
     <span class="spacer"></span>
@@ -56,6 +57,7 @@
     <button data-do="viewed" aria-pressed="false">Viewed</button>
     <button data-do="finish">Finish review</button>
   </nav>
+  <div id="reviews" role="dialog" aria-label="The open reviews" hidden></div>
   <div id="help" hidden></div>
   <script src="/vs/loader.js"></script>
   <script src="boot.js"></script>

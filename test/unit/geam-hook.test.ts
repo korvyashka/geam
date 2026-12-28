@@ -311,7 +311,7 @@ test("geam start hands the session's messaging socket and token to the container
     const r = await geam(["start"], "", { GEAM_NO_WINDOW: "1", CLAUDE_CODE_MESSAGING_SOCKET: sock, CLAUDE_CODE_MESSAGING_TOKEN: "sekret42" }, repo);
     expect(r.err).toBe("");
     const calls = dockerCalls();
-    const run = calls.filter((c) => c.startsWith("run ")).at(-1)!;
+    const run = calls.filter((c) => c.startsWith("run ") && !c.includes("--name geam-list-")).at(-1)!;
     expect(run).toContain(`--mount type=bind,src=${sock},dst=${sock}`);
     expect(run).toContain(`-e GEAM_MESSAGING_SOCKET=${sock}`);
     expect(run).toMatch(/-e GEAM_MESSAGING_TOKEN( |$)/);

@@ -1,4 +1,4 @@
-import { realpathSync, watch } from "node:fs";
+import { readFileSync, realpathSync, watch } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { baseFor, branchName, changedFiles, defaultBase, fileAt, listFiles, searchRepo, type ChangedFile } from "./git";
@@ -9,9 +9,11 @@ import { PythonLsp } from "./lsp";
 import { ThreadStore, type Thread } from "./threads";
 import { FixTracker } from "./fix";
 import { changedSince, fingerprint, ViewedStore } from "./viewed";
-import { policy, publicFile, secured } from "./page";
+import { cookieName, HERE, policy, publicFile, secured } from "./page";
 import { proof } from "./phone";
 import { finished, oneLine, workingOn, type Status } from "./status";
+
+export { cookieName };
 
 export type Options = {
   repo: string;
@@ -44,12 +46,6 @@ async function pageBuild(): Promise<string> {
   return h.toString(36);
 }
 
-/**
- * The cookie that carries a review's token is named after the token: cookies belong to a host, not to a port,
- * so two reviews on 127.0.0.1 sharing one name overwrote each other and the older window lost its access.
- */
-export const cookieName = (token: string) => `geam_${new Bun.CryptoHasher("sha256").update(token).digest("hex").slice(0, 12)}`;
-
 /** Where a path really leads, symlinks followed: the real path of its nearest part that exists, then the rest. */
 function realOf(abs: string): string {
   let head = abs;
@@ -64,9 +60,6 @@ function realOf(abs: string): string {
     head = up;
   }
 }
-
-/** The names this machine's own browser uses. A phone comes through the list server (hub.ts), which uses them too. */
-const HERE = /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/;
 
 const IGNORED = /(^|\/)(\.git|node_modules|__pycache__|\.mypy_cache|\.ruff_cache|\.pytest_cache|\.venv)(\/|$)/;
 
@@ -196,12 +189,22 @@ export async function startServer(o: Options) {
     return error;
   };
 
+  /** The port of this machine's list of open reviews (desk.ts), which bin/geam writes down once it runs. */
+  const listPort = (): number | null => {
+    try {
+      const port = readFileSync(join(o.stateDir, "list"), "utf8").trim();
+      return /^\d{1,5}$/.test(port) ? Number(port) : null;
+    } catch {
+      return null;
+    }
+  };
+
   const api = async (req: Request, url: URL): Promise<Response> => {
     const p = url.pathname;
     const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
 
     if (p === "/api/info")
-      return json({ repo, base, build, branch: await branchName(repo), attached: Boolean(transport), transport: transport?.kind ?? null });
+      return json({ repo, base, build, branch: await branchName(repo), attached: Boolean(transport), transport: transport?.kind ?? null, list: listPort() });
     if (p === "/api/files") {
       const files = await changedFiles(repo, base);
       return json({ base, files: await Promise.all(files.map(async (f) => ({ ...f, ...viewed.state(f.path, await printOf(f)) }))) });
@@ -315,7 +318,7 @@ export async function startServer(o: Options) {
         headers: {
           "content-type": "text/html; charset=utf-8",
           "set-cookie": `${cookie}=${o.token}; HttpOnly; SameSite=Strict; Path=/`,
-          "content-security-policy": policy(origin),
+          "content-security-policy": policy(origin, listPort()),
         },
       });
     }

@@ -2,9 +2,10 @@
 // Beside it, a second review (its own token, port E2E_PORT+1), as when two geam windows are open in one browser,
 // and a control port (E2E_PORT+2) that restarts that second review under an open page, as a newer image would.
 // E2E_PORT+3 is the phone's list server, which has both reviews and answers as 192.0.2.1; the control port's /code
-// gives a pairing code.
+// gives a pairing code. E2E_PORT+4 is this machine's own list of the two (geam list).
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { startDesk } from "../../src/server/desk";
 import { startHub } from "../../src/server/hub";
 import { newPairing } from "../../src/server/phone";
 import { startServer, type Options } from "../../src/server/main";
@@ -31,19 +32,24 @@ createServer((c) => {
 }).listen(sock);
 
 const port = Number(process.env.E2E_PORT ?? 7777);
+const states = [`${work}/state-${Date.now()}`, `${work}/state2-${Date.now()}`];
+for (const dir of states) {
+  mkdirSync(dir);
+  writeFileSync(`${dir}/list`, `${port + 4}\n`); // where the list is, as geam start writes it
+}
 await startServer({
   repo: `${work}/repo`,
   port,
   host: "127.0.0.1",
   token: "e2e",
-  stateDir: `${work}/state-${Date.now()}`,
+  stateDir: states[0],
   herdrSocket: sock,
   pane: "w1:p1",
 });
 
 const reviews = `${work}/reviews-${Date.now()}`;
 const phone = `${reviews}/phone`;
-const second: Options = { build: "first", repo: `${work}/repo2`, port: port + 1, host: "127.0.0.1", token: "e2e-two", stateDir: `${work}/state2-${Date.now()}` };
+const second: Options = { build: "first", repo: `${work}/repo2`, port: port + 1, host: "127.0.0.1", token: "e2e-two", stateDir: states[1] };
 let two = await startServer(second);
 Bun.serve({
   port: port + 2,
@@ -65,9 +71,13 @@ Bun.serve({
 mkdirSync(phone, { recursive: true });
 writeFileSync(`${phone}/origin`, `http://192.0.2.1:${port + 3}\n`);
 const both: Record<string, [number, string]> = { aaaaaaaaaaaa: [port, "e2e"], bbbbbbbbbbbb: [port + 1, "e2e-two"] };
-for (const [key, [, token]] of Object.entries(both)) {
+for (const [key, [at, token]] of Object.entries(both)) {
   mkdirSync(`${reviews}/${key}`);
   writeFileSync(`${reviews}/${key}/token`, token);
+  writeFileSync(`${reviews}/${key}/port`, `${at}\n`);
 }
 startHub({ port: port + 3, reviews, stateDir: phone, at: (key) => `127.0.0.1:${both[key][0]}` });
+mkdirSync(`${reviews}/list`);
+writeFileSync(`${reviews}/list/token`, "e2e-list");
+startDesk({ port: port + 4, reviews, at: (key) => `127.0.0.1:${both[key][0]}` });
 console.log("e2e server ready");

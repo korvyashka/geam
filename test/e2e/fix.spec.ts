@@ -126,3 +126,28 @@ test("questions sent together share the change, and each answer says so", async 
   await expect(b.locator(".fix .shared").first()).toContainText(names(ia));
   await expect(a.locator(".fix .shared").first()).not.toContainText(new RegExp(`\\b${ia}\\b`));
 });
+
+test("a file opened while the one in view is being refreshed stays, with its own cursor", async ({ page }) => {
+  await openMain(page);
+  const at = () => page.evaluate(() => [document.querySelector("#filename")!.textContent, (window as any).geam.diffEditor().getModifiedEditor().getPosition()?.lineNumber]);
+  await page.evaluate(() => (window as any).geam.diffEditor().getModifiedEditor().setPosition({ lineNumber: 6, column: 1 }));
+  // the refresh after an edit on disk asks for main.py again: hold its answer back
+  let asked = () => {};
+  let release = () => {};
+  const isAsked = new Promise<void>((r) => (asked = r));
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(/\/api\/content\?path=pkg%2Fmain\.py/, async (route) => {
+    asked();
+    await held;
+    await route.continue();
+  });
+  claudeEdits();
+  await isAsked;
+  await page.evaluate(() => (window as any).geam.open({ path: "pkg/util.py", line: 2 }));
+  expect(await at()).toEqual(["pkg/util.py", 2]);
+  const answered = page.waitForResponse(/\/api\/content\?path=pkg%2Fmain\.py/);
+  release();
+  await answered;
+  await page.waitForTimeout(300);
+  expect(await at()).toEqual(["pkg/util.py", 2]);
+});

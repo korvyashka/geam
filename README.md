@@ -75,6 +75,10 @@ Under Claude's answer, the files it changed while answering, as a short diff. Cl
 
 ![Claude's answer with its "Changed 1 file" box unfolded: a short diff](docs/media/thread-fix.gif)
 
+Several reviews open? **Reviews** in the top bar (or <kbd>r</kbd>) lists them, with their branch and open comments;
+the ones where Claude answered stand out. Click one and the window switches to it. `geam list` opens the same list as
+a page of its own.
+
 Go-to-definition, hover and references work for Python (basedpyright). Other languages get the diff,
 search and comments.
 
@@ -126,6 +130,7 @@ Press <kbd>?</kbd> in the page for the full list.
 | <kbd>Ctrl+Enter</kbd> | send what you typed |
 | <kbd>t</kbd> / <kbd>Shift+T</kbd> | next / previous comment |
 | <kbd>z</kbd> | fold / unfold all comments in the file |
+| <kbd>r</kbd> | the open reviews: switch to another |
 | <kbd>Ctrl+=</kbd> / <kbd>Ctrl+−</kbd> | bigger / smaller text |
 | <kbd>Esc</kbd> | close a new comment |
 
@@ -161,12 +166,13 @@ win.
 
 `GEAM_STATE=~/geam-state` is that folder itself, with nothing added to it. Give the full path (it may start with `~`
 or `$HOME`) of a folder only geam uses: `geam uninstall` offers to delete it. Environments that name the same folder
-share their reviews and one phone list. geam does not move what the old folder holds: stop the reviews, move it
+share their reviews and one list of them. geam does not move what the old folder holds: stop the reviews, move it
 yourself, then start them again.
 
 ## Privacy
 
-- **Local only.** The page listens on `127.0.0.1`, and every request needs the review's random token. Only
+- **Local only.** The page listens on `127.0.0.1`, and every request needs the review's random token. So does the
+  list of open reviews, a small server of its own that runs from the first review on. Only
   `geam phone`, which you run yourself, listens on one more address, the one you set.
 - **Read-only.** Your repo, its `.git` and your virtualenv are mounted read-only. geam writes only to its own
   state folder, `~/.local/state/geam` unless [`GEAM_STATE`](#configuration) names another.
@@ -189,7 +195,8 @@ Claude runs these for you. You can too.
 | Command | Does |
 |---|---|
 | `geam start [BASE]` | review the current branch (base: the PR's base, else the main line) |
-| `geam open` / `geam url` | reopen the window / print its address |
+| `geam open` / `geam url` | reopen the window (no review here: the list) / print its address |
+| `geam list` | the open reviews, in a window of their own |
 | `geam reply T3 "text"` | answer thread T3 |
 | `geam phone` / `geam phone --off` | the open reviews on your phone, at the address you set / stop that |
 | `geam status` | list running reviews |
@@ -206,6 +213,9 @@ Claude runs these for you. You can too.
 - **The dock shows a blurry or a plain browser icon.** geam installs its icon when it opens a window; a
   desktop may notice only at the next one. Close the window and run `geam open`. On Wayland this is set up for
   Chrome and Chromium only.
+- **There is no Reviews button, or its list does not answer.** Run `geam list`: it starts the list's server again (it
+  ends with a reboot). A review that was open before you upgraded geam gets the button after `geam stop` and
+  `geam start`.
 - **Ctrl+click does nothing.** Definitions need the project's virtualenv. geam finds `.venv` and poetry
   environments; set `GEAM_VENV=<path>` for another one.
 - **`permission denied` from Docker.** Your user needs to run `docker` without sudo (the `docker` group).

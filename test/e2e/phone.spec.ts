@@ -196,6 +196,24 @@ for (const [how, viewport] of [["upright", UPRIGHT], ["on its side", SIDEWAYS]] 
       };
       await expect(inSight).toPass({ timeout: 3000 });
       await expect(page.locator("#touchbar")).toBeHidden();
+      // the page looks where the box is twice before Monaco has drawn the first scroll (as when its last look falls
+      // together with the editor's new height): scrolled into sight, not as far again past it
+      await page.evaluate(async () => {
+        const e = (window as any).geam.diffEditor().getModifiedEditor();
+        const frames = async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame); };
+        const looks: (() => void)[] = [];
+        const timer = window.setTimeout;
+        window.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => (ms === 150 ? looks.push(f) : timer(f, ms, ...a))) as typeof timer;
+        for (let i = 0; i < 2; i++) window.visualViewport!.dispatchEvent(new Event("resize"));
+        window.setTimeout = timer;
+        if (looks.length !== 2) throw new Error(`${looks.length} looks`);
+        await frames();
+        e.setScrollTop(e.getScrollTop() - 150);
+        await frames();
+        for (const look of looks) look();
+      });
+      await settled(page);
+      await inSight();
       // sending, and the answer coming in, keep it there
       await reply.fill("and then?");
       await box(page, id).locator('[data-act="send"]').tap();

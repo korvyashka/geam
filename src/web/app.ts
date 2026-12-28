@@ -5,6 +5,7 @@ import { fileIndex as treeIndex, type FileIndex } from "./filelinks";
 import { applyTheme, THEMES } from "./themes";
 import { PYTHON, registerPython } from "./python";
 import { wireTouch } from "./touch";
+import { reviewRow, type Review } from "../server/row";
 import { statusLine, type Status } from "../server/status";
 
 declare const monaco: any;
@@ -327,16 +328,19 @@ function here(): Nav | null {
   return { path: state.current.path, line: ed.getVisibleRanges()[0]?.startLineNumber };
 }
 
+/** Counts the files asked for: what arrives for an earlier one than the last is not shown any more. */
+let asked = 0;
+/** The last file asked for, on its way or shown. */
+let opening: Promise<void> = Promise.resolve();
+
 /** Show a file (its diff when it changed); if it cannot be shown, say why instead of doing nothing. */
-async function open_(nav: Nav, push = true) {
-  try {
-    await show(nav, push);
-  } catch (e) {
-    toast(`Could not open ${nav.path}: ${(e as Error).message}`, true);
-  }
+function open_(nav: Nav, push = true): Promise<void> {
+  const mine = ++asked;
+  return (opening = show(nav, push, () => mine === asked).catch((e) => toast(`Could not open ${nav.path}: ${(e as Error).message}`, true)));
 }
 
-async function show(nav: Nav, push: boolean) {
+/** `ready` is asked once the file's text is here, just before it is shown: false leaves everything as it is. */
+async function show(nav: Nav, push: boolean, ready: () => boolean) {
   hideSelButton();
   if (push) showDrawer(false);
   if (push && state.current) {
@@ -344,10 +348,12 @@ async function show(nav: Nav, push: boolean) {
     state.forward = [];
   }
   const f = state.files.find((x) => x.path === nav.path);
-  if (f && !f.binary && f.status === "A") await showWhole(f, "new");
-  else if (f && !f.binary && f.status === "D") await showWhole(f, "old");
-  else if (f && !f.binary) await showDiff(f);
-  else await showCode(nav.path);
+  const done =
+    f && !f.binary && f.status === "A" ? await showWhole(f, "new", ready)
+    : f && !f.binary && f.status === "D" ? await showWhole(f, "old", ready)
+    : f && !f.binary ? await showDiff(f, ready)
+    : await showCode(nav.path, ready);
+  if (!done) return;
   if (nav.line) {
     const ed = state.current!.kind === "diff" ? diffEditor.getModifiedEditor() : codeEditor;
     const end = Math.max(nav.line, nav.endLine ?? nav.line);
@@ -424,7 +430,7 @@ const HELP: [string, [string, string][]][] = [
   ["Reading", [["Next change", "n"], ["Previous change", "p"], ["Next file", "]"], ["Previous file", "["], ["Go to definition", "Ctrl+click"], ["Signature and docs", "~hover the name"], ["Every use of a name", "Shift+F12"], ["Back", "Alt+←"], ["Forward", "Alt+→"], ["Back / forward by mouse", "~the side buttons"]]],
   ["Finding", [["Open any file", "Ctrl+P"], ["Search the repo", "Ctrl+Shift+F"], ["Filter the file list, as fuzzily as Ctrl+P", "~the box above the files"]]],
   ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Close a new comment", "Esc"]]],
-  ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["These controls", "?"]]],
+  ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["Open reviews: switch to another", "r"], ["These controls", "?"]]],
 ];
 /** On a phone these come first. */
 const TOUCH: (typeof HELP)[number] = ["By touch", [["Comment on a line", "~tap its number"], ["On several lines", "~then tap the last one's number"], ["Go to definition, comment on a name", "~press it for a moment"], ["Files, search, theme, text size", "~☰"], ["Show hidden lines", "~tap their row"], ["Fold / unfold a comment", "~tap its header"]]];
@@ -451,6 +457,57 @@ function showHelp(on: boolean) {
     };
   }
   el.hidden = !on;
+}
+
+// ---------- the open reviews: this window switches to the one you click (src/server/desk.ts) ----------
+/** The list's address, by the name this page uses for this machine; "" when there is none, and on a phone's own list. */
+let listAt = "";
+function wireReviews(port: number | null) {
+  if (!port || underPath) return;
+  listAt = `http://${location.hostname}:${port}`;
+  const btn = $("#reviews-btn");
+  btn.hidden = false;
+  btn.onclick = () => showReviews($("#reviews").hidden);
+  window.addEventListener("pointerdown", (e) => {
+    if (!(e.target as HTMLElement).closest?.("#reviews, #reviews-btn")) showReviews(false);
+  }, true);
+  $("#reviews").onkeydown = (e) => {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const rows = [...$("#reviews").querySelectorAll<HTMLElement>("a")];
+    rows[(rows.indexOf(document.activeElement as HTMLElement) + step + rows.length) % rows.length]?.focus();
+  };
+}
+function showReviews(on: boolean) {
+  const el = $("#reviews");
+  if (!listAt || el.hidden === !on) return;
+  const btn = $("#reviews-btn");
+  btn.setAttribute("aria-expanded", String(on));
+  el.hidden = !on;
+  if (!on) return;
+  el.innerHTML = `<p>Looking…</p>`;
+  const place = () => {
+    const b = btn.getBoundingClientRect();
+    el.style.top = `${b.bottom + 6}px`;
+    el.style.left = `${Math.max(8, Math.min(b.left, innerWidth - el.offsetWidth - 8))}px`;
+  };
+  place();
+  // the browser's cookie for this review lets it in
+  fetch(`${listAt}/reviews.json`, { credentials: "include" })
+    .then(async (r) => {
+      if (!r.ok) throw new Error(`${r.status}`);
+      const { reviews } = (await r.json()) as { reviews: Review[] };
+      el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : `${listAt}/go/${r.key}`)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
+      const here = el.querySelector<HTMLElement>(".here a");
+      if (here) here.onclick = (e) => {
+        e.preventDefault();
+        showReviews(false);
+      };
+      if (!el.hidden) (el.querySelector<HTMLElement>("li:not(.here) a") ?? here)?.focus();
+    })
+    .catch(() => (el.innerHTML = "<p>The list does not answer. Run <code>geam list</code> to start it again.</p>"))
+    .finally(place);
 }
 
 /** Single keys work only while reading: never while typing in a box. */
@@ -550,12 +607,17 @@ function showTyping() {
   const ta = typingBox();
   const editor = ta && editorsInView().find((v) => v.editor.getDomNode().contains(ta))?.editor;
   if (!editor || !document.documentElement.classList.contains("typing")) return;
-  const view = editor.getDomNode().getBoundingClientRect();
-  const box = ta.getBoundingClientRect();
-  const end = (ta.parentElement ?? ta).getBoundingClientRect().bottom;
-  let dy = Math.max(0, end + 6 - view.bottom);
-  if (box.top - dy < view.top + 6) dy = box.top - view.top - 6;
-  if (Math.abs(dy) >= 1) scrollEditor(editor, editor.getScrollTop() + dy);
+  // Where they are in the editor's scroll, not on screen: after a scroll Monaco moves them only at the next draw, and
+  // this may run again before it.
+  const zone = [...zoneMap(editor).values()].find((e) => e.dom.contains(ta));
+  const at = zone && zoneSpan(editor, zone);
+  const drawn = zone?.dom.getBoundingClientRect();
+  if (!at || !drawn?.height) return;
+  const start = at.top + ta.getBoundingClientRect().top - drawn.top;
+  const end = at.top + (ta.parentElement ?? ta).getBoundingClientRect().bottom - drawn.top;
+  const from = editor.getScrollTop();
+  const to = Math.min(Math.max(from, end + 6 - editor.getDomNode().getBoundingClientRect().height), start - 6);
+  if (Math.abs(to - from) >= 1) scrollEditor(editor, to);
 }
 window.visualViewport?.addEventListener("resize", fitKeyboard);
 window.visualViewport?.addEventListener("scroll", fitKeyboard);
@@ -572,9 +634,10 @@ function applyFont() {
   for (const ed of [diffEditor, codeEditor]) ed?.updateOptions({ fontSize });
 }
 
-async function showDiff(f: ChangedFile) {
+async function showDiff(f: ChangedFile, ready: () => boolean) {
   const q = `path=${encodeURIComponent(f.path)}${f.oldPath ? `&oldPath=${encodeURIComponent(f.oldPath)}` : ""}`;
   const c = await api(`/api/content?${q}`);
+  if (!ready()) return false;
   const original = upsertModel(baseUri(f.oldPath ?? f.path), c.old, f.path);
   const modified = upsertModel(fileUri(f.path), c.new, f.path);
   if (state.current?.kind !== "diff" || diffEditor.getModel()?.modified !== modified) diffEditor.setModel({ original, modified });
@@ -585,6 +648,7 @@ async function showDiff(f: ChangedFile) {
   $("#filename").textContent = f.oldPath ? `${f.oldPath} → ${f.path}` : f.path;
   $("#filestat").innerHTML = `<span class="num"><span class="a">+${f.additions}</span> <span class="d">−${f.deletions}</span></span>`;
   renderThreads();
+  return true;
 }
 
 /** The lines changed since the file was ticked Viewed (the server's since): a thin bar beside their numbers. */
@@ -601,8 +665,9 @@ function markSince(editor: any, ranges: [number, number][] = []) {
 
 /** A new or deleted file, as GitHub shows it: one column, every line marked added (or removed). */
 const wholeDecos = new WeakMap<any, any>();
-async function showWhole(f: ChangedFile, side: Side) {
+async function showWhole(f: ChangedFile, side: Side, ready: () => boolean) {
   const c = await api(`/api/content?path=${encodeURIComponent(f.path)}`);
+  if (!ready()) return false;
   const m = side === "new" ? upsertModel(fileUri(f.path), c.new, f.path) : upsertModel(baseUri(f.path), c.old, f.path);
   codeEditor.setModel(m);
   markSince(codeEditor, side === "new" ? c.since : []);
@@ -622,12 +687,14 @@ async function showWhole(f: ChangedFile, side: Side) {
     ]),
   );
   renderThreads();
+  return true;
 }
 
-async function showCode(path: string) {
+async function showCode(path: string, ready: () => boolean) {
+  const m = await fileModel(path);
+  if (!ready()) return false;
   wholeDecos.get(codeEditor)?.clear();
   markSince(codeEditor, []);
-  const m = await fileModel(path);
   codeEditor.setModel(m);
   state.current = { kind: "code", path, side: "new" };
   diffHost.style.display = "none";
@@ -635,6 +702,7 @@ async function showCode(path: string) {
   $("#filename").textContent = shown(path);
   $("#filestat").textContent = path.startsWith("/") ? "(installed package, read-only)" : "(unchanged)";
   renderThreads();
+  return true;
 }
 
 // ---------- threads under the line ----------
@@ -1587,13 +1655,29 @@ async function refresh() {
   treeLoad = null;
   loadTree().catch(() => {});
   renderFiles();
+  // a file that was asked for comes first; one asked for while this one's text is fetched wins, and is fresh itself
+  await opening;
   if (!state.current) return;
-  const ed = state.current.kind === "diff" ? diffEditor : codeEditor;
-  const view = ed.saveViewState();
-  const focus = draftFocus(); // swapping the models drops the zones, and the caret with them
-  await open_({ path: state.current.path }, false);
-  ed.restoreViewState(view);
-  restoreFocus(focus);
+  const at = asked;
+  let restore = () => {};
+  const ready = () => {
+    if (at !== asked) return false;
+    // as it is now, not as it was before the fetch: you may have scrolled or moved the cursor meanwhile
+    const ed = state.current!.kind === "diff" ? diffEditor : codeEditor;
+    const view = ed.saveViewState();
+    const focus = draftFocus(); // swapping the models drops the zones, and the caret with them
+    restore = () => {
+      ed.restoreViewState(view);
+      restoreFocus(focus);
+    };
+    return true;
+  };
+  try {
+    await show({ path: state.current.path }, false, ready);
+  } catch (e) {
+    toast(`Could not open ${state.current.path}: ${(e as Error).message}`, true);
+  }
+  restore();
 }
 
 // Monaco cancels a pending lookup (hover, definition) when the file is switched; that is not an error.
@@ -1690,9 +1774,11 @@ window.addEventListener("unhandledrejection", (e) => {
   sel.onchange = () => setTheme(sel.value);
   setTheme(theme);
   $("#help-btn").onclick = () => showHelp(true);
+  wireReviews(info.list ?? null);
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && !$("#help").hidden) return showHelp(false);
+    if (e.key === "Escape" && !$("#reviews").hidden) return showReviews(false);
     if (typing(e) || $("#palette").style.display === "block") return;
     const k = e.key;
     if (k === "?") showHelp(true);
@@ -1700,6 +1786,7 @@ window.addEventListener("unhandledrejection", (e) => {
     else if (k === "c") commentOnSelection();
     else if (k === "t" || k === "T") stepThread(k === "t" ? 1 : -1);
     else if (k === "z") toggleFoldAll();
+    else if (k === "r" && listAt) showReviews($("#reviews").hidden);
     else if (k === "]") stepFile(1);
     else if (k === "[") stepFile(-1);
     else return;

@@ -266,7 +266,7 @@ function machine(state = ".local/state/geam") {
   const root = join(home, state);
   const dir = join(root, "phone");
   const key = new Bun.CryptoHasher("sha1").update(realpathSync(repo)).digest("hex").slice(0, 12);
-  const files = { log: join(home, "log"), hub: join(home, "hub"), net: join(home, "net"), closed: join(home, "closed"), busy: join(home, "busy"), config: join(home, ".config/geam/config") };
+  const files = { log: join(home, "log"), hub: join(home, "hub"), net: join(home, "net"), closed: join(home, "closed"), busy: join(home, "busy"), old: join(home, "old"), config: join(home, ".config/geam/config") };
   mkdirSync(join(home, ".config/geam"), { recursive: true });
   writeFileSync(files.config, `# geam\nGEAM_LISTEN=${IP}\n`);
   const stub = (name: string, body: string) => {
@@ -283,15 +283,15 @@ case "$1 $2" in
   "network inspect") [ -e "${files.net}" ] || exit 1; echo "geam-${key} " ;;
   "network create") touch "${files.net}" ;;
   "network rm") rm -f "${files.net}" ;;
-  "inspect "*) [ -e "${files.hub}" ] && cat "${files.hub}" || exit 1 ;;
+  "inspect "*)
+    if [[ "$*" == *geam-phone ]]; then [ ! -e "${files.old}" ] || echo "${root}"
+    else [ -e "${files.hub}" ] && cat "${files.hub}" || exit 1; fi ;;
   "run "*)
-    if [[ "$*" == *"--name geam-phone"* ]]; then
-      [ ! -e "${files.busy}" ] || { echo "docker: listen tcp4: address already in use" >&2; exit 125; }
-      re=' -p ([0-9.]+:[0-9]+):'
-      src='src=([^,]+),dst=/reviews'
-      [[ "$*" =~ $re ]] && at=\${BASH_REMATCH[1]} && [[ "$*" =~ $src ]] && echo "true sha256:new $at \${BASH_REMATCH[1]}" > "${files.hub}"
+    if [[ "$*" == *"--name geam-list-"* ]]; then
+      [[ "$*" != *":7778 "* ]] || [ ! -e "${files.busy}" ] || { echo "docker: listen tcp4: address already in use" >&2; exit 125; }
+      echo "true sha256:new$(grep -oE ' -p [0-9.]+:[0-9]+' <<< "$*" | sed 's/ -p//' | tr -d '\\n')" > "${files.hub}"
     fi ;;
-  "rm "*) rm -f "${files.hub}" ;;
+  "rm "*) case "$*" in *geam-phone) rm -f "${files.old}" ;; *geam-list-*) rm -f "${files.hub}" ;; esac ;;
   "exec "*) echo "$(cat "${dir}/origin")/pair#c0de" ;;
   "ps "*)
     if [[ "$*" == *"{12}"* ]]; then echo "geam-${key}"; echo geam-ffffffffffff
@@ -316,14 +316,17 @@ exit 0
     });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     const log = existsSync(files.log) ? readFileSync(files.log, "utf8").trim().split("\n") : [];
-    /** the list server's starts, and every address a port was published on */
-    const starts = log.filter((l) => l.startsWith("docker run") && l.includes("--name geam-phone"));
-    const published = log.filter((l) => l.startsWith("docker run")).flatMap((l) => [...l.matchAll(/ (?:-p|--publish)[ =](\S+)/g)].map((m) => m[1]));
+    /** the list server's starts, and every address a port was published on but the list's on this machine (desk.test.ts) */
+    const starts = log.filter((l) => l.startsWith("docker run") && l.includes("--name geam-list-"));
+    const published = log
+      .filter((l) => l.startsWith("docker run"))
+      .flatMap((l) => [...l.matchAll(/ (?:-p|--publish)[ =](\S+)/g)].map((m) => m[1]).filter((at) => !(starts.includes(l) && at.startsWith("127.0.0.1:"))));
     return { out, err, code, log, starts, published, links: out.split("\n").filter((l) => /^http:\/\/[0-9.]+:\d+\//.test(l)) };
   };
   /** The files of phone access that are there, the port's aside (it stays, so the address does). */
   const on = () => ["origin", "pairing.json", "devices.json"].filter((f) => existsSync(join(dir, f)));
-  const hub = () => existsSync(files.hub);
+  /** whether the list server is published for phones */
+  const hub = () => existsSync(files.hub) && readFileSync(files.hub, "utf8").trim().split(" ").length > 3;
   return { home, bins, root, dir, key, files, run, on, hub };
 }
 
@@ -334,13 +337,16 @@ describe("geam phone", () => {
     const r = await m.run("phone");
     expect([r.code, r.err, r.links]).toEqual([0, "", [`${PHONE}/pair#c0de`]]);
     expect(readFileSync(join(m.dir, "origin"), "utf8")).toBe(PHONE + "\n");
-    expect(r.published).toEqual([`${HOST}:47900`]);
+    expect(r.published).toEqual([`${HOST}:7778`]);
     expect(r.starts.length).toBe(1);
     expect(r.starts[0]).toContain("--restart unless-stopped"); // it comes back after a reboot
-    expect(r.starts[0]).toContain("--network geam-phone ");
+    const list = /--name (geam-list-[0-9a-f]{12}) /.exec(r.starts[0])![1];
+    expect(r.starts[0]).toContain(`--network ${list} `);
+    // the one list server of this state folder: this machine's own list is in it too
+    expect(r.starts[0]).toMatch(/ -p 127\.0\.0\.1:\d+:7777 /);
     expect(r.starts[0]).toContain(`src=${m.root},dst=/reviews,readonly`);
     // it reaches the reviews over a docker network of their own, and only this state folder's
-    expect(r.log.filter((l) => l.startsWith("docker network connect"))).toEqual([`docker network connect geam-phone geam-${m.key}`]);
+    expect(r.log.filter((l) => l.startsWith("docker network connect"))).toEqual([`docker network connect ${list} geam-${m.key}`]);
     // again, with a phone paired: the list's address; nothing is started twice
     writeFileSync(join(m.dir, "devices.json"), "[{}]");
     const again = await m.run("phone");
@@ -350,7 +356,11 @@ describe("geam phone", () => {
     expect([more.code, more.starts, more.links, m.on()]).toEqual([0, [], [`${PHONE}/pair#c0de`], ["origin", "devices.json"]]);
     // off: nothing is left, and the phones' cookies are revoked
     const off = await m.run("phone", "--off");
-    expect([off.code, off.err, m.on(), m.hub(), existsSync(m.files.net)]).toEqual([0, "", [], false, false]);
+    expect([off.code, off.err, m.on(), m.hub()]).toEqual([0, "", [], false]);
+    // the list on this machine goes on, without the phones' address and state
+    expect([off.starts.length, off.published]).toEqual([1, []]);
+    expect(off.starts[0]).toContain(" --rm ");
+    expect(off.starts[0]).not.toContain(m.dir);
     expect((await m.run("phone", "--off")).log).toEqual([]);
   });
 
@@ -368,7 +378,7 @@ describe("geam phone", () => {
     writeFileSync(m.files.closed, "");
     const first = await m.run("start");
     expect([first.code, first.links]).toEqual([0, [`${PHONE}/`]]);
-    expect(first.log).toContain(`docker network connect geam-phone geam-${m.key}`);
+    expect(first.log.some((l) => /^docker network connect geam-list-\w+ /.test(l) && l.endsWith(` geam-${m.key}`))).toBe(true);
     expect(first.published.length).toBe(1);
     expect(first.published[0]).toMatch(/^127\.0\.0\.1:\d+:7777$/);
     // with no browser on this machine geam open still gives the link
@@ -384,30 +394,31 @@ describe("geam phone", () => {
     await m.run("phone");
     const stop = await m.run("stop");
     expect([stop.code, m.on(), m.hub()]).toEqual([0, ["origin"], true]);
-    // a list server of an older image, one published elsewhere, one that lists another state folder, or one that is
-    // gone, is started anew by the next geam start
-    for (const was of [`true sha256:old ${HOST} ${m.root}\n`, `false sha256:new ${HOST} ${m.root}\n`, `true sha256:new  ${m.root}\n`, `true sha256:new 192.0.2.9:47900 ${m.root}\n`, `true sha256:new ${HOST} /elsewhere\n`, null]) {
+    // a list server of an older image, one published elsewhere or not at all, or one that is gone, is started anew by
+    // the next geam start
+    const here = "127.0.0.1:47901";
+    for (const was of [`true sha256:old ${here} ${HOST}\n`, `false sha256:new ${here} ${HOST}\n`, `true sha256:new ${here}\n`, `true sha256:new ${here} 192.0.2.9:47900\n`, null]) {
       if (was) writeFileSync(m.files.hub, was);
       else rmSync(m.files.hub);
       const start = await m.run("start");
-      expect([was, start.starts.length, start.published]).toEqual([was, 1, [`${HOST}:47900`]]);
+      expect([was, start.starts.length, start.published]).toEqual([was, 1, [`${HOST}:7778`]]);
     }
     expect((await m.run("start")).starts).toEqual([]);
     await m.run("phone", "--off");
-    expect((await m.run("start")).log.filter((l) => l.includes("geam-phone"))).toEqual([]);
+    expect([(await m.run("start")).published, m.hub()]).toEqual([[], false]);
     expect((await m.run("phone")).links).toEqual([`${PHONE}/pair#c0de`]);
   });
 
   test("GEAM_PHONE_PORT picks another port, and it is kept", async () => {
     const m = machine();
     const r = await m.run("phone", { GEAM_PHONE_PORT: "48123" });
-    expect([r.code, r.published, r.links]).toEqual([0, [`${IP}:48123:48123`], [`http://${IP}:48123/pair#c0de`]]);
+    expect([r.code, r.published, r.links]).toEqual([0, [`${IP}:48123:7778`], [`http://${IP}:48123/pair#c0de`]]);
     expect((await m.run("phone")).links).toEqual([`http://${IP}:48123/pair#c0de`]);
     // from the config file too; the environment wins
     writeFileSync(m.files.config, `GEAM_LISTEN=${IP}\nGEAM_PHONE_PORT=48125\n`);
-    expect((await m.run("phone")).published).toEqual([`${IP}:48125:48125`]);
+    expect((await m.run("phone")).published).toEqual([`${IP}:48125:7778`]);
     const moved = await m.run("phone", { GEAM_PHONE_PORT: "48124" });
-    expect([moved.code, moved.published]).toEqual([0, [`${IP}:48124:48124`]]);
+    expect([moved.code, moved.published]).toEqual([0, [`${IP}:48124:7778`]]);
     for (const bad of ["x", "0", "80", "70000", "1:2", "0.0.0.0:48000"]) {
       const no = await m.run("phone", { GEAM_PHONE_PORT: bad });
       expect([bad, no.code, no.published]).toEqual([bad, 1, []]);
@@ -433,13 +444,13 @@ describe("geam phone", () => {
   test("GEAM_LISTEN: from the environment, else from the config file, which is read and never run", async () => {
     const m = machine();
     writeFileSync(m.files.config, `# my address\nOTHER=$(touch ${m.home}/ran)\n GEAM_LISTEN = "192.0.2.7" \r\n$(touch ${m.home}/ran)`);
-    expect((await m.run("phone")).published).toEqual(["192.0.2.7:47900:47900"]);
-    expect((await m.run("phone", { GEAM_LISTEN: "192.0.2.8" })).published).toEqual(["192.0.2.8:47900:47900"]);
+    expect((await m.run("phone")).published).toEqual(["192.0.2.7:47900:7778"]);
+    expect((await m.run("phone", { GEAM_LISTEN: "192.0.2.8" })).published).toEqual(["192.0.2.8:47900:7778"]);
     expect(existsSync(join(m.home, "ran"))).toBe(false);
     rmSync(m.files.config);
     mkdirSync(join(m.home, "xdg/geam"), { recursive: true });
     writeFileSync(join(m.home, "xdg/geam/config"), "GEAM_LISTEN=192.0.2.9");
-    expect((await m.run("phone", { XDG_CONFIG_HOME: join(m.home, "xdg") })).published).toEqual(["192.0.2.9:47900:47900"]);
+    expect((await m.run("phone", { XDG_CONFIG_HOME: join(m.home, "xdg") })).published).toEqual(["192.0.2.9:47900:7778"]);
   });
 
   test("without GEAM_LISTEN, or with anything but one IPv4 address: says so and changes nothing", async () => {
@@ -458,9 +469,9 @@ describe("geam phone", () => {
   test("every address only when 0.0.0.0 is written out, and then with a warning", async () => {
     const m = machine();
     const one = await m.run("phone");
-    expect([one.err, one.published]).toEqual(["", [`${HOST}:47900`]]);
+    expect([one.err, one.published]).toEqual(["", [`${HOST}:7778`]]);
     const all = await m.run("phone", { GEAM_LISTEN: "0.0.0.0" });
-    expect([all.code, all.published]).toEqual([0, ["0.0.0.0:47900:47900"]]);
+    expect([all.code, all.published]).toEqual([0, ["0.0.0.0:47900:7778"]]);
     expect(all.err).toContain("every network");
     // a link that can be tapped: one of this machine's own addresses
     expect(all.links.length).toBe(1);
@@ -484,6 +495,7 @@ describe("geam phone", () => {
     const r = await m.run("phone");
     expect([r.code, r.links, m.on(), m.hub()]).toEqual([1, [], [], false]);
     expect(r.err).toContain("GEAM_PHONE_PORT");
+    expect(existsSync(m.files.hub)).toBe(true); // the list on this machine runs all the same
     rmSync(m.files.busy);
     await m.run("phone");
     writeFileSync(join(m.dir, "devices.json"), "[{}]");
@@ -492,6 +504,29 @@ describe("geam phone", () => {
     expect([m.on(), readFileSync(join(m.dir, "origin"), "utf8")]).toEqual([["origin", "devices.json"], PHONE + "\n"]);
     rmSync(m.files.busy);
     expect((await m.run("start")).links).toEqual([`${PHONE}/`]);
+  });
+
+  test("an address that is gone (a VPN not up yet) does not take the list on this machine along; the next geam start tries again", async () => {
+    const m = machine();
+    await m.run("phone");
+    rmSync(m.files.hub);
+    writeFileSync(m.files.busy, "");
+    const r = await m.run("start");
+    expect([r.code, r.links, m.on(), m.hub(), existsSync(m.files.hub)]).toEqual([0, [], ["origin"], false, true]);
+    expect(r.err).toContain("GEAM_LISTEN");
+    rmSync(m.files.busy);
+    expect((await m.run("start")).links).toEqual([`${PHONE}/pair#c0de`]);
+    expect(m.hub()).toBe(true);
+  });
+
+  test("the phones' own server of an earlier build goes, as it holds the address", async () => {
+    const m = machine();
+    await m.run("phone");
+    rmSync(m.files.hub);
+    writeFileSync(m.files.old, "");
+    const r = await m.run("start");
+    expect([r.links, existsSync(m.files.old)]).toEqual([[`${PHONE}/pair#c0de`], false]);
+    expect(r.log.indexOf("docker rm -f geam-phone")).toBeLessThan(r.log.indexOf(r.starts[0]));
   });
 
   test("geam uninstall ends it first", async () => {

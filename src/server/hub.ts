@@ -3,10 +3,9 @@
 //   /          the open reviews
 //   /r/<key>/  one review, passed on to its own server. The review's token is added here and
 //              never reaches the phone.
-import { readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
 import { policy, publicFile, secured } from "./page";
-import { originFor, pair, paired, proof } from "./phone";
+import { originFor, pair, paired } from "./phone";
+import { AS, gonePage, html, KEY, listPage, openReviews } from "./reviews";
 
 export type HubOptions = {
   port: number;
@@ -19,45 +18,12 @@ export type HubOptions = {
   at: (key: string) => string;
 };
 
-type Upstream = { at: string; token: string };
 type Live = { to: string; token: string; up?: WebSocket };
 
-const KEY = /^[0-9a-f]{12}$/;
 /** The routes of a review the page itself uses (not /internal, which is the session's). */
 const PAGE = /^(|index\.html|app\.js|boot\.js|style\.css|ws|api\/.*)$/;
 const COOKIE = "geam_phone"; // plain http: no Secure, so no __Host- either
-/** The name a review's own server answers to, wherever it is reached. */
-const AS = { host: "127.0.0.1" };
 const YEARLONG = 400 * 24 * 3600; // the longest browsers keep a cookie; every visit starts it again
-
-const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-const html = (body: string, status = 200, head = "") =>
-  new Response(
-    `<!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>geam</title><link rel="icon" href="/icon/geam-192.png" /><link rel="apple-touch-icon" href="/icon/geam-192.png" />${head}
-<style>
-:root { color-scheme: light dark; }
-body { font: 17px/1.4 system-ui, sans-serif; margin: 0 auto; max-width: 40rem; padding: 1rem; }
-h1 { font-size: 1.3rem; }
-ul { list-style: none; margin: 0; padding: 0; }
-a { display: block; padding: .9rem 1rem; margin: 0 0 .7rem; border: 1px solid #8886; border-radius: .7rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-small { display: block; opacity: .7; }
-.open { float: right; margin-left: 1rem; }
-</style></head><body><h1>geam</h1>
-${body}
-</body></html>`,
-    {
-      status,
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "content-security-policy":
-          "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      },
-    },
-  );
 
 // The code is behind the # so that it is in no request line, and the script sends it, so that a preview of the
 // link does not use it up.
@@ -69,48 +35,7 @@ fetch("/pair", { method: "POST", body: location.hash.slice(1) }).then(
 `;
 
 export function startHub(o: HubOptions) {
-  const upstream = (key: string): Upstream | null => {
-    try {
-      return { at: o.at(key), token: readFileSync(join(o.reviews, key, "token"), "utf8").trim() };
-    } catch {
-      return null;
-    }
-  };
-  /** The review, if it runs: whatever answers there must prove that it has the token before it is sent. */
-  const running = async (key: string): Promise<Upstream | null> => {
-    const u = upstream(key);
-    if (!u) return null;
-    const n = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
-    try {
-      const r = await fetch(`http://${u.at}/proof?n=${n}`, { headers: AS, redirect: "manual", signal: AbortSignal.timeout(3000) });
-      return (await r.text()) === proof(u.token, n) ? u : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const list = async () => {
-    const rows = await Promise.all(
-      readdirSync(o.reviews).filter((k) => KEY.test(k)).map(async (key) => {
-        const u = await running(key);
-        if (!u) return null;
-        const get = async (p: string) =>
-          (await fetch(`http://${u.at}${p}`, { headers: { ...AS, "x-geam-token": u.token }, signal: AbortSignal.timeout(5000) })).json();
-        try {
-          const [info, t] = await Promise.all([get("/api/info"), get("/api/threads")]);
-          const open = t.threads.filter((x: { status: string }) => x.status === "open").length;
-          return { key, name: basename(info.repo), folder: dirname(info.repo), branch: info.branch, open };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const items = rows
-      .filter((r) => r !== null)
-      .sort((a, b) => (a.key < b.key ? -1 : 1))
-      .map((r) => `<li><a href="/r/${r.key}/"><span class="open">${r.open} open</span><b>${esc(r.name)}</b> ${esc(r.branch)}<small>${esc(r.folder)}</small></a></li>`);
-    return html(items.length ? `<ul>${items.join("\n")}</ul>` : "<p>No review is open. Ask Claude to open one: this page shows it by itself.</p>", 200, '<meta http-equiv="refresh" content="15" />');
-  };
+  const { running, list } = openReviews(o.reviews, o.at);
 
   const server = Bun.serve<Live>({
     port: o.port,
@@ -141,14 +66,14 @@ export function startHub(o: HubOptions) {
       if (p === "/pair") return secured(html('<p id="say">Pairing this phone…</p><script src="/pair.js"></script>'));
       if (!known) return secured(html("<p>This browser is not paired. Run <code>geam phone --pair</code> and open the link it prints here.</p>", 401));
 
-      if (p === "/") return remember(await list(), secret);
+      if (p === "/") return remember(listPage(await list(), (key) => `/r/${key}/`), secret);
       const m = /^\/r\/([^/]+)(?:\/(.*))?$/.exec(p);
       if (!m || !KEY.test(m[1])) return text("not found", 404);
       const [, key, rest] = m;
       if (rest === undefined) return secured(new Response(null, { status: 302, headers: { location: `/r/${key}/` } }));
       if (!PAGE.test(rest) || /%2f|%5c|%2e/i.test(rest)) return text("not found", 404);
       const u = await running(key);
-      if (!u) return secured(html('<p>This review is not open any more.</p><a href="/">The open reviews</a>', 502));
+      if (!u) return secured(gonePage());
       if (rest === "ws")
         return srv.upgrade(req, { data: { to: `ws://${u.at}/ws`, token: u.token } }) ? undefined : text("websocket expected", 400);
 
@@ -182,17 +107,4 @@ export function startHub(o: HubOptions) {
     },
   });
   return { port: server.port as number, stop: () => void server.stop(true) };
-}
-
-if (import.meta.main) {
-  const env = process.env;
-  // in its container, on the docker network it shares with the reviews' containers
-  const hub = startHub({
-    port: Number(env.GEAM_PORT),
-    host: "0.0.0.0",
-    reviews: env.GEAM_REVIEWS ?? "/reviews",
-    stateDir: env.GEAM_STATE ?? "/state",
-    at: (key) => `geam-${key}:7777`,
-  });
-  console.log(`geam: the phone's list on :${hub.port}`);
 }
