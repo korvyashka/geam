@@ -80,8 +80,15 @@ search and comments.
 
 ## On your phone
 
-All you need is a phone: an SSH app for the terminal, its browser, and [Tailscale](https://tailscale.com) on the
-phone and on the machine geam runs on. Tell Claude "I'm on my phone", or run it yourself:
+All you need is a phone: an SSH app for the terminal, its browser, and a way to reach the machine geam runs on.
+Tell geam which of that machine's addresses to listen on, once, in `~/.config/geam/config`. Take one that only
+your own devices can reach, for example a VPN address:
+
+```sh
+GEAM_LISTEN=192.0.2.1
+```
+
+Then tell Claude "I'm on my phone", or run it yourself:
 
 ```sh
 geam phone
@@ -91,11 +98,14 @@ It prints a link. Tap it: the browser is paired and shows your open reviews, wit
 Tap one to open it. The address never changes, so put it on your home screen; it needs no link again.
 
 - While phone access is on, `geam start` and `geam open` print the link too, and Claude gives it to you.
-- The first link pairs one browser, once, within ten minutes. For another one (the home screen or another app may
+- The first link pairs one browser, once, within 24 hours. For another one (the home screen or another app may
   not share the browser's cookie): `geam phone --pair`.
 - `geam phone --off` ends it and forgets the paired phones. `geam stop` ends only the review.
-- The first time, Tailscale may want something from you: to enable Serve and HTTPS for your tailnet (geam prints
-  the link), or to let your user change what it serves (`sudo tailscale set --operator=$USER`).
+- The port is 47900; `GEAM_PHONE_PORT=48000` in the same file picks another. After a change there, run `geam phone`
+  again. Both can also be set in the environment, which wins.
+- It is plain http: use an address whose network is encrypted or your own.
+- No answer after a reboot? Docker may have started before the address was there: `geam phone` (or `geam start`)
+  starts it again.
 
 What this exposes, and to whom: [docs/security.md](docs/security.md#on-your-phone).
 
@@ -141,7 +151,7 @@ Claude session".
 ## Privacy
 
 - **Local only.** The page listens on `127.0.0.1`, and every request needs the review's random token. Only
-  `geam phone`, which you run yourself, lets your own tailnet reach it too.
+  `geam phone`, which you run yourself, listens on one more address, the one you set.
 - **Read-only.** Your repo, its `.git` and your virtualenv are mounted read-only. geam writes only to its own
   state folder, `~/.local/state/geam`.
 - **No telemetry.** geam sends nothing anywhere. Questions go to your own Claude session, and nowhere else.
@@ -165,7 +175,7 @@ Claude runs these for you. You can too.
 | `geam start [BASE]` | review the current branch (base: the PR's base, else the main line) |
 | `geam open` / `geam url` | reopen the window / print its address |
 | `geam reply T3 "text"` | answer thread T3 |
-| `geam phone` / `geam phone --off` | the open reviews on your phone, over your tailnet / stop that |
+| `geam phone` / `geam phone --off` | the open reviews on your phone, at the address you set / stop that |
 | `geam status` | list running reviews |
 | `geam stop` | end the review (threads are kept) |
 | `geam version` | this geam's version, and the image it uses |

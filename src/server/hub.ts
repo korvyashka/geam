@@ -1,12 +1,12 @@
-// The reviews on a phone: one server at one fixed address, which `tailscale serve` puts on the tailnet (`geam phone`).
+// The reviews on a phone: one server at one fixed address, published on the one address the user set (`geam phone`).
 //   /pair      pairs a phone, once per code; its cookie then opens everything below
 //   /          the open reviews
-//   /r/<key>/  one review, passed on to its own server on 127.0.0.1. The review's token is added here and
+//   /r/<key>/  one review, passed on to its own server. The review's token is added here and
 //              never reaches the phone.
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { policy, publicFile, secured } from "./page";
-import { pair, paired, phoneOrigin, proof } from "./phone";
+import { originFor, pair, paired, proof } from "./phone";
 
 export type HubOptions = {
   port: number;
@@ -15,15 +15,19 @@ export type HubOptions = {
   reviews: string;
   /** phone access's own */
   stateDir: string;
+  /** where a review's server is, as host:port */
+  at: (key: string) => string;
 };
 
-type Upstream = { port: number; token: string };
+type Upstream = { at: string; token: string };
 type Live = { to: string; token: string; up?: WebSocket };
 
 const KEY = /^[0-9a-f]{12}$/;
 /** The routes of a review the page itself uses (not /internal, which is the session's). */
 const PAGE = /^(|index\.html|app\.js|boot\.js|style\.css|ws|api\/.*)$/;
-const COOKIE = "__Host-geam_phone";
+const COOKIE = "geam_phone"; // plain http: no Secure, so no __Host- either
+/** The name a review's own server answers to, wherever it is reached. */
+const AS = { host: "127.0.0.1" };
 const YEARLONG = 400 * 24 * 3600; // the longest browsers keep a cookie; every visit starts it again
 
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -59,7 +63,7 @@ ${body}
 // link does not use it up.
 const PAIR_JS = `const say = (t) => (document.querySelector("#say").textContent = t);
 fetch("/pair", { method: "POST", body: location.hash.slice(1) }).then(
-  (r) => (r.ok ? location.replace("/") : say("This link was used already, or is older than ten minutes. Run geam phone --pair for a new one.")),
+  (r) => (r.ok ? location.replace("/") : say("This link was used already, or is older than 24 hours. Run geam phone --pair for a new one.")),
   () => say("No connection. Load the page again."),
 );
 `;
@@ -67,20 +71,18 @@ fetch("/pair", { method: "POST", body: location.hash.slice(1) }).then(
 export function startHub(o: HubOptions) {
   const upstream = (key: string): Upstream | null => {
     try {
-      const read = (f: string) => readFileSync(join(o.reviews, key, f), "utf8").trim();
-      const port = Number(read("port"));
-      return Number.isInteger(port) && port > 0 && port < 65536 ? { port, token: read("token") } : null;
+      return { at: o.at(key), token: readFileSync(join(o.reviews, key, "token"), "utf8").trim() };
     } catch {
       return null;
     }
   };
-  /** The review, if it runs: whatever listens on its port must prove that it has the token before it is sent. */
+  /** The review, if it runs: whatever answers there must prove that it has the token before it is sent. */
   const running = async (key: string): Promise<Upstream | null> => {
     const u = upstream(key);
     if (!u) return null;
     const n = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
     try {
-      const r = await fetch(`http://127.0.0.1:${u.port}/proof?n=${n}`, { redirect: "manual", signal: AbortSignal.timeout(3000) });
+      const r = await fetch(`http://${u.at}/proof?n=${n}`, { headers: AS, redirect: "manual", signal: AbortSignal.timeout(3000) });
       return (await r.text()) === proof(u.token, n) ? u : null;
     } catch {
       return null;
@@ -93,7 +95,7 @@ export function startHub(o: HubOptions) {
         const u = await running(key);
         if (!u) return null;
         const get = async (p: string) =>
-          (await fetch(`http://127.0.0.1:${u.port}${p}`, { headers: { "x-geam-token": u.token }, signal: AbortSignal.timeout(5000) })).json();
+          (await fetch(`http://${u.at}${p}`, { headers: { ...AS, "x-geam-token": u.token }, signal: AbortSignal.timeout(5000) })).json();
         try {
           const [info, t] = await Promise.all([get("/api/info"), get("/api/threads")]);
           const open = t.threads.filter((x: { status: string }) => x.status === "open").length;
@@ -116,8 +118,8 @@ export function startHub(o: HubOptions) {
     idleTimeout: 120, // a first definition can take a while
     async fetch(req, srv) {
       const text = (s: string, status: number) => secured(new Response(s, { status }));
-      const origin = phoneOrigin(o.stateDir);
-      if (!origin || `https://${req.headers.get("host")}` !== origin) return text("forbidden", 403);
+      const origin = originFor(o.stateDir, req.headers.get("host"));
+      if (!origin) return text("forbidden", 403);
       const from = req.headers.get("origin");
       if (from !== null && from !== origin) return text("forbidden", 403);
       const url = new URL(req.url);
@@ -128,7 +130,7 @@ export function startHub(o: HubOptions) {
       const secret = (req.headers.get("cookie") ?? "").split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1) ?? "";
       const known = paired(o.stateDir, secret);
       const remember = (res: Response, s: string) => {
-        res.headers.set("set-cookie", `${COOKIE}=${s}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${YEARLONG}`);
+        res.headers.set("set-cookie", `${COOKIE}=${s}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${YEARLONG}`);
         return secured(res);
       };
       if (p === "/pair.js") return secured(new Response(PAIR_JS, { headers: { "content-type": "text/javascript; charset=utf-8" } }));
@@ -148,13 +150,13 @@ export function startHub(o: HubOptions) {
       const u = await running(key);
       if (!u) return secured(html('<p>This review is not open any more.</p><a href="/">The open reviews</a>', 502));
       if (rest === "ws")
-        return srv.upgrade(req, { data: { to: `ws://127.0.0.1:${u.port}/ws`, token: u.token } }) ? undefined : text("websocket expected", 400);
+        return srv.upgrade(req, { data: { to: `ws://${u.at}/ws`, token: u.token } }) ? undefined : text("websocket expected", 400);
 
-      const headers: Record<string, string> = { "x-geam-token": u.token };
+      const headers: Record<string, string> = { ...AS, "x-geam-token": u.token };
       const type = req.headers.get("content-type");
       if (type) headers["content-type"] = type;
       try {
-        const r = await fetch(`http://127.0.0.1:${u.port}/${rest}${url.search}`, {
+        const r = await fetch(`http://${u.at}/${rest}${url.search}`, {
           method: req.method,
           headers,
           body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
@@ -170,7 +172,7 @@ export function startHub(o: HubOptions) {
     },
     websocket: {
       open(ws) {
-        const up = new WebSocket(ws.data.to, { headers: { "x-geam-token": ws.data.token } } as unknown as string[]);
+        const up = new WebSocket(ws.data.to, { headers: { ...AS, "x-geam-token": ws.data.token } } as unknown as string[]);
         ws.data.up = up;
         up.onmessage = (m) => void ws.send(String(m.data));
         up.onclose = up.onerror = () => ws.close(); // the page connects again by itself
@@ -184,6 +186,13 @@ export function startHub(o: HubOptions) {
 
 if (import.meta.main) {
   const env = process.env;
-  const hub = startHub({ port: Number(env.GEAM_PORT), host: env.GEAM_HOST, reviews: env.GEAM_REVIEWS ?? "/reviews", stateDir: env.GEAM_STATE ?? "/state" });
+  // in its container, on the docker network it shares with the reviews' containers
+  const hub = startHub({
+    port: Number(env.GEAM_PORT),
+    host: "0.0.0.0",
+    reviews: env.GEAM_REVIEWS ?? "/reviews",
+    stateDir: env.GEAM_STATE ?? "/state",
+    at: (key) => `geam-${key}:7777`,
+  });
   console.log(`geam: the phone's list on :${hub.port}`);
 }
