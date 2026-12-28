@@ -1,6 +1,6 @@
 // A send goes out once, however many times it is tapped on a slow connection. The same tests for both layouts:
 // sends.spec.ts (desktop) and sends-phone.spec.ts (an iPhone's Safari).
-import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 const H = { headers: { "x-geam-token": "e2e" } };
@@ -8,16 +8,18 @@ const LABELS = { send: "Send to Claude", fix: "Ask Claude to fix", note: "Commen
 type Act = keyof typeof LABELS;
 
 export function sendTests(phone: boolean) {
-  let before = new Set<string>();
-  test.beforeEach(async ({ page, request }) => {
+  const deleteAll = async (request: APIRequestContext) => {
+    for (const t of (await (await request.get("/api/threads", H)).json()).threads) await request.post(`/api/threads/${t.id}/delete`, { ...H, data: {} });
+  };
+  // review.spec leaves its comments behind, a very long one on the line used here: after a reload the draft below it
+  // is off screen, where Monaco does not draw it and nothing can press its buttons
+  test.beforeAll(({ request }) => deleteAll(request));
+  test.beforeEach(async ({ page }) => {
     page.on("pageerror", (e) => console.log(`PAGE ERROR: ${e.message}`));
     // what makes Monaco take its iOS way
     if (phone) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "maxTouchPoints", { get: () => 5 }));
-    before = new Set((await (await request.get("/api/threads", H)).json()).threads.map((t: any) => t.id));
   });
-  test.afterEach(async ({ request }) => {
-    for (const t of (await (await request.get("/api/threads", H)).json()).threads) if (!before.has(t.id)) await request.post(`/api/threads/${t.id}/delete`, { ...H, data: {} });
-  });
+  test.afterEach(({ request }) => deleteAll(request));
 
   const press = (l: Locator) => (phone ? l.tap() : l.click());
   const prompts = () => readFileSync("/work/prompts.jsonl", { encoding: "utf8", flag: "a+" }).split("\n").filter(Boolean).map((l) => JSON.parse(l).params.text as string);
