@@ -1,6 +1,7 @@
 // Test server for the browser tests: the sample repo, a fake herdr that records prompts, and geam itself.
 // Beside it, a second review (its own token, port E2E_PORT+1), as when two geam windows are open in one browser,
-// and a control port (E2E_PORT+2) that restarts that second review under an open page, as a newer image would.
+// and a control port (E2E_PORT+2) that restarts that second review under an open page, as a newer image would;
+// its /up starts again what was closed.
 // E2E_PORT+3 is the phone's list server, which has both reviews and answers as 192.0.2.1; the control port's /code
 // gives a pairing code. E2E_PORT+4 is this machine's own list of the two (geam list). E2E_PORT+5 is a second phone's list server,
 // as 127.0.0.1, for WebKit, which cannot be told where 192.0.2.1 is (its codes: /code5).
@@ -38,7 +39,7 @@ for (const dir of states) {
   mkdirSync(dir);
   writeFileSync(`${dir}/list`, `${port + 4}\n`); // where the list is, as geam start writes it
 }
-await startServer({
+const first: Options = {
   repo: `${work}/repo`,
   port,
   host: "127.0.0.1",
@@ -46,12 +47,18 @@ await startServer({
   stateDir: states[0],
   herdrSocket: sock,
   pane: "w1:p1",
-});
+  onStop: () => endOne(),
+};
+// a review that is closed in the window ends, as its container does; the control port's /up starts it again
+let one: Awaited<ReturnType<typeof startServer>> | null = await startServer(first);
+const endOne = () => (one?.stop(), (one = null));
 
 const reviews = `${work}/reviews-${Date.now()}`;
 const phone = `${reviews}/phone`;
 const phone5 = `${reviews}/phone5`;
-const second: Options = { repo: `${work}/repo2`, port: port + 1, host: "127.0.0.1", token: "e2e-two", stateDir: states[1] };
+const second: Options = { repo: `${work}/repo2`, port: port + 1, host: "127.0.0.1", token: "e2e-two", stateDir: states[1], onStop: () => endTwo() };
+let twoUp = true;
+const endTwo = () => ((twoUp = false), two.stop());
 let two = await startServer(second);
 Bun.serve({
   port: port + 2,
@@ -60,13 +67,20 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === "/code") return new Response(newPairing(phone));
     if (url.pathname === "/code5") return new Response(newPairing(phone5));
-    if (url.pathname === "/stop") return two.stop(), new Response("stopped"); // until the next /restart
+    if (url.pathname === "/stop") return endTwo(), new Response("stopped"); // until the next /restart
+    if (url.pathname === "/up") {
+      one ??= await startServer(first);
+      if (!twoUp) two = await startServer(second);
+      twoUp = true;
+      return new Response("up");
+    }
     if (url.pathname !== "/restart") return new Response("not found", { status: 404 });
     // stopped for a moment, then up again at the same port and token, maybe as another build
     two.stop();
     await Bun.sleep(Number(url.searchParams.get("downMs") ?? 500));
     second.build = url.searchParams.get("build") ?? second.build; // the same build unless told otherwise
     two = await startServer(second);
+    twoUp = true;
     return new Response("restarted");
   },
 });

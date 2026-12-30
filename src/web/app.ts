@@ -7,7 +7,7 @@ import { PYTHON, registerPython } from "./python";
 import { wireTouch } from "./touch";
 import { contentPath, filePath, Keeper } from "./keep";
 import { watchNet } from "./net";
-import { reviewRow, reviewTab, type Review } from "../server/row";
+import { onBranch, reviewRow, reviewTab, tabNames, type Review } from "../server/row";
 import { statusLine, type Status } from "../server/status";
 
 declare const monaco: any;
@@ -83,12 +83,13 @@ const at = (id: string, path: string) => (id ? `/r/${id}${path}` : path);
 const net = watchNet({
   local: !underPath || desk,
   name: underPath ? "This review" : "geam",
-  ask: (signal) => fetch(at(review, "/api/status"), { headers: auth, cache: "no-store", signal }),
+  // with no review open (closed below) it is the list that must answer
+  ask: (signal) => fetch(review || !underPath ? at(review, "/api/status") : "/reviews.json", { headers: auth, cache: "no-store", signal }),
   changed: () => {
     renderNet();
     if (net.down()) for (const giveUp of [...waiting]) giveUp();
   },
-  back: () => reconnect(),
+  back: () => (review || !underPath ? reconnect() : net.up()),
   refused: () => void keeper.clear(), // phone access was taken back: the code goes too
 });
 
@@ -603,7 +604,7 @@ const HELP: [string, [string, string][]][] = [
   ["Reading", [["Next change", "n"], ["Previous change", "p"], ["Next file", "]"], ["Previous file", "["], ["Go to definition", "Ctrl+click"], ["Signature and docs", "~hover the name"], ["Every use of a name", "Shift+F12"], ["Back", "Alt+←"], ["Forward", "Alt+→"], ["Back / forward by mouse", "~the side buttons"]]],
   ["Finding", [["Open any file", "Ctrl+P"], ["Search the repo", "Ctrl+Shift+F"], ["Filter the file list, as fuzzily as Ctrl+P", "~the box above the files"]]],
   ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Close a new comment", "Esc"]]],
-  ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["Open reviews: switch to another", "r"], ["These controls", "?"]]],
+  ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["Open reviews: switch to another", "r"], ...(desk ? [["Close a review", "~× on its tab, or a middle click"] as [string, string]] : []), ["These controls", "?"]]],
 ];
 /** On a phone these come first. */
 const TOUCH: (typeof HELP)[number] = ["By touch", [["Comment on a line", "~tap its number"], ["On several lines", "~then tap the last one's number"], ["Go to definition, comment on a name", "~press it for a moment"], ["Files, search, theme, text size", "~☰"], ["Show hidden lines", "~tap their row"], ["Fold / unfold a comment", "~tap its header"]]];
@@ -684,7 +685,7 @@ async function fillReviews(place: () => void) {
   await list()
     .then((reviews) => {
       const on = (document.activeElement as HTMLElement | null)?.closest("#reviews a")?.getAttribute("href");
-      el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : underPath ? `/r/${r.key}/` : `${listAt}/go/${r.key}`)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
+      el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : underPath ? `/r/${r.key}/` : `${listAt}/go/${r.key}`, desk)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
       const here = el.querySelector<HTMLElement>(".here a");
       if (here) here.onclick = (e) => {
         e.preventDefault();
@@ -2044,6 +2045,7 @@ async function loadReview(reopen?: string | null) {
   state.repo = info.repo;
   state.build ||= info.build ?? "";
   state.attached = info.attached;
+  $("#branch").hidden = !onBranch(info.branch); // a detached HEAD has no name to show
   $("#branch").textContent = `${info.branch} ← ${info.base.slice(0, 8)}`;
   const s = $("#session");
   // how questions reach the session: its own messaging socket, or typing into its herdr pane
@@ -2274,7 +2276,7 @@ function showHome(on: boolean) {
 }
 async function drawHome() {
   const reviews = await listReviews();
-  const rows = reviews.map((r) => reviewRow({ ...r, here: false }, `/r/${r.key}/`)).join("");
+  const rows = reviews.map((r) => reviewRow({ ...r, here: false }, `/r/${r.key}/`, desk)).join("");
   const body = rows ? `<ul>${rows}</ul>` : "<p>No review is open. Ask Claude to open one: this page shows it by itself.</p>";
   const el = $("#home main");
   if (el.dataset.drawn !== body) el.innerHTML = el.dataset.drawn = body;
@@ -2287,9 +2289,56 @@ async function goReview(key: string, replace = false) {
   showDrawer(false);
   await turnTo(key);
 }
-/** A tap on a row of either list. */
+/** Close a review from this machine's window: it ends as with `geam stop`. The server says what to ask first. */
+const closing = new Set<string>();
+async function closeReview(key: string) {
+  if (closing.has(key)) return;
+  closing.add(key);
+  try {
+    const drafts = JSON.parse(localStorage.getItem(`geam.drafts:${key}`) ?? "null") ?? {};
+    const typed = Object.values<string>(drafts).filter((t) => t.trim()).length;
+    const stop = (sure: boolean) => fetch("/stop", { method: "POST", body: JSON.stringify({ key, typed, sure }) });
+    let r = await stop(false);
+    if (r.status === 409) {
+      if (!confirm(await r.text())) return;
+      r = await stop(true);
+    }
+    if (!r.ok && r.status !== 404) return toast(await r.text(), true); // 404: it had ended already
+    await closed(key);
+  } catch {
+    toast("geam does not answer. Run geam list to start it again.", true);
+  } finally {
+    closing.delete(key);
+  }
+}
+/** The review is gone: the window turns to the one beside it, or to the list when none is left. */
+async function closed(key: string) {
+  const i = openNow.findIndex((r) => r.key === key);
+  openNow = openNow.filter((r) => r.key !== key);
+  drawTabs();
+  if (key === review) {
+    const next = openNow[Math.min(Math.max(i, 0), openNow.length - 1)];
+    if (next && $("#home").hidden) await goReview(next.key, true);
+    else {
+      // nothing of it stays, and nothing asks its server any more
+      turning++;
+      leave();
+      review = "";
+      net.up();
+      if ($("#home").hidden) {
+        history.replaceState({ geam: true }, "", "/");
+        showHome(true);
+      }
+    }
+  }
+  if (!$("#home").hidden) void drawHome();
+  if (!$("#reviews").hidden) void fillReviews(() => {});
+}
+/** A tap on a row of either list, or on a tab. */
 function wireRows(el: HTMLElement, replace: boolean) {
   el.addEventListener("click", (e) => {
+    const close = (e.target as HTMLElement).closest<HTMLElement>("[data-close]")?.dataset.close;
+    if (close) return void closeReview(close);
     const key = /^\/r\/(\w+)\/$/.exec((e.target as HTMLElement).closest?.("a")?.getAttribute("href") ?? "")?.[1];
     if (!key || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
@@ -2313,15 +2362,23 @@ function wireHome() {
   wireRows($("#home"), false);
   wireRows($("#reviews"), true);
   wireRows($("#tabs"), true);
+  // the middle button closes a tab, as in a browser; it would open the link in a window of its own
+  const middle = (e: MouseEvent) => {
+    const key = e.button === 1 ? (e.target as HTMLElement).closest(".tab")?.querySelector<HTMLElement>("[data-close]")?.dataset.close : undefined;
+    if (!key) return;
+    e.preventDefault();
+    if (e.type === "auxclick") void closeReview(key);
+  };
+  for (const type of ["mousedown", "auxclick"] as const) $("#tabs").addEventListener(type, middle);
   setInterval(() => $("#home").hidden || document.hidden || void drawHome(), 15_000);
 }
 
 // ---------- this machine's one window (src/server/desk.ts): its own connection, and the open reviews in a row ----------
 let openNow: Review[] = [];
 function drawTabs() {
-  const row = openNow.map((r) => reviewTab({ ...r, here: r.key === review }, `/r/${r.key}/`)).join("");
-  // a row of the one review that is shown says nothing
-  document.documentElement.classList.toggle("tabs", openNow.some((r) => r.key !== review));
+  const names = tabNames(openNow);
+  const row = openNow.map((r, i) => reviewTab({ ...r, here: r.key === review }, `/r/${r.key}/`, names[i])).join("");
+  document.documentElement.classList.add("tabs"); // also with one review: it can be closed there
   const el = $("#tabs");
   if (el.dataset.drawn === row) return;
   el.innerHTML = el.dataset.drawn = row;

@@ -34,6 +34,8 @@ export type Options = {
   extraPaths?: string[];
   /** Which version of the page this server hands out; a page that sees another one after a reconnect reloads. */
   build?: string;
+  /** End this server for good: the window's × (desk.ts). Without it the review cannot be closed from there. */
+  onStop?: () => void;
 };
 
 /** Where a path really leads, symlinks followed: the real path of its nearest part that exists, then the rest. */
@@ -349,6 +351,11 @@ export async function startServer(o: Options) {
       broadcast({ type: "thread", thread: t });
       return json({ ok: true });
     }
+    // the list server, for the window's ×; the answer goes out first
+    if (p === "/internal/stop" && req.method === "POST" && o.onStop) {
+      setTimeout(o.onStop, 50);
+      return json({ ok: true });
+    }
     // from the hooks: {working: ids} (a question came), {text} (a tool's phrase), {done: true, ids} (Claude stopped)
     if (p === "/internal/status" && req.method === "POST") {
       const body = await req.json().catch(() => ({}));
@@ -440,6 +447,7 @@ if (import.meta.main) {
     herdrSocket: env.GEAM_HERDR_SOCKET || undefined,
     pane: env.GEAM_PANE || undefined,
     extraPaths: (env.GEAM_EXTRA_PATHS ?? "").split(":").filter(Boolean),
+    onStop: () => process.exit(0), // the container ends with it, as after geam stop
   });
   console.log(`geam: serving ${env.GEAM_REPO} on :${srv.port}`);
 }

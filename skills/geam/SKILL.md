@@ -16,10 +16,14 @@ host command.
 From the repo or worktree being reviewed (the shell's working directory decides which):
 
 ```bash
-geam start                 # base: the PR's base (gh), else the closest main line
-geam start origin/dev      # an explicit base; geam uses the merge-base, like GitHub
+geam start --name "Fix login"              # base: the PR's base (gh), else the closest main line
+geam start --name "Fix login" origin/dev   # an explicit base; geam uses the merge-base, like GitHub
 geam start --in-herdr      # in a herdr pane to the right of this one, instead of a Chrome window
 ```
+
+Always pass `--name`: 2-4 words that say what the work is ("Fix login", "Coupon rounding"), not the repo or the branch.
+It is what the human sees on the review's tab and in the lists. It is kept over `geam stop` and `geam start`; leave it out when the
+review has a name that still fits, and rename one that runs with `geam open --name "..."`.
 
 Run it from this session's own shell: it reads `CLAUDE_CODE_MESSAGING_SOCKET` (Claude Code's own
 messaging socket, so no herdr needed) or else `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` to know where
@@ -31,7 +35,7 @@ to this review instead of opening another.
 
 Other commands: `geam url` (the address, with its token), `geam open`, `geam list` (all open reviews, in the window; the
 page's own **Reviews** menu has them too), `geam status`, `geam stop`
-(threads are kept), `geam version`, `geam build` (a source checkout, after pulling new code).
+(ends the review; threads are kept. The human can end it too, with the × on its tab), `geam version`, `geam build` (a source checkout, after pulling new code).
 
 Tell the human in one line that it is open. When `geam start` or `geam open` printed a link under
 "geam: on your phone:", phone access is on, and that link is their way in: end that line with it, exactly as
@@ -107,7 +111,9 @@ Outdated, and that is expected. Finish with one line in the chat saying the comm
 
 ## When something is off
 
-- `geam reply` says no review is running: the review was stopped. Run `geam status`.
+- `geam reply` says the review was stopped: the human closed it in the window, or `geam stop` ran. Its threads are kept.
+  Give the answer in the chat, and don't start the review again unless they ask.
+- `geam reply` says no review is running: run `geam status`.
 - A Stop hook message "geam: T3 has no answer in the review page yet": answer it now with
   `geam reply T3`; if you already answered in the chat, send that same answer.
 - The page says "no Claude session": it was started outside Claude Code and outside a herdr pane.

@@ -11,6 +11,9 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Changed
 
+- A tab says only the folder's name; the folder it is in, the branch and the open threads are in its tooltip. Two of the
+  same name have the parent folder too. On a detached HEAD the top bar and the lists name no branch, instead of "HEAD".
+- `geam reply` for a review that was stopped says so, and never adds the answer to another review.
 - One geam window shows every review, as on the phone. `geam start` and `geam open` switch the window that is open to the
   review instead of opening another, and bring it to the front where the desktop allows it (X11 with `wmctrl`). The open
   reviews stand in a row above the files: those where Claude answered are marked, one that ends leaves the row.
@@ -29,6 +32,12 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Added
 
+- Close a review from the window: the × on its tab, a middle click on the tab, or the × beside it in **Reviews** and in
+  the list. It ends as with `geam stop`; with open threads, or comments not sent, it asks first, and all of them are
+  kept. The window turns to the next review, or to the list when none is left. The row of tabs now shows with a single
+  review too.
+- `geam start --name "Fix login"` (and `geam open --name`): the name a review has in its tab and in the lists instead
+  of its folder's. It is kept over `geam stop` and `geam start` until you give another; an empty one takes it back.
 - geam stays readable when the network goes, on the phone above all: the changed files, diffs and threads of the
   open reviews are kept on the device while the page is open, and you can go through them, the list and from one review
   to another. A banner says "No internet — Claude is not available now"; sending is off meanwhile, what you type stays,

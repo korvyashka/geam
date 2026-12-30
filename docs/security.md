@@ -42,6 +42,8 @@ the list here opens nothing on the phones' address. It starts with a review and 
   `/internal`. The window is opened with the list's token, which a redirect takes out of the address at once.
 - **Turning the window**: `/open` (`geam start`) and `/windows` take the list's token in a header, never a cookie, so no
   page can turn it. geam hands that token to `curl` on stdin, and asks only a list server that runs.
+- **Closing a review** (the ×): `/stop` ends a review, whose threads are kept. It answers only to a POST that names the
+  list's own page as its `Origin`, and there is none on the phones' address.
 - **A review at its own address** (`GEAM_WINDOWS=each`): a click in its menu goes through the list server (`/go/<key>`),
   which sends the browser on to the other review's address. A page may ask only this one port besides its own server
   (`connect-src`).
