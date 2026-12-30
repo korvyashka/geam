@@ -2181,7 +2181,7 @@ async function askReviews(): Promise<Review[]> {
 async function listReviews(): Promise<Review[]> {
   const kept = async () => ((await keeper.get("", "/reviews.json")) ?? []) as Review[];
   let list: Review[];
-  if (net.down()) list = await kept();
+  if (net.down() && net.cause() !== "server") list = await kept(); // else it may be this review alone that has ended
   else {
     const slow = new Promise<null>((r) => setTimeout(() => r(null), 4000));
     list = (await Promise.race([askReviews(), slow]).catch(() => null)) ?? (void net.probe(), await kept());

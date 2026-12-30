@@ -21,8 +21,13 @@ async function openHub(page: Page, r: typeof A) {
   await page.evaluate(() => ((window as any).samePage = true));
 }
 
-test.beforeEach(({ request }) => clean(request));
-test.afterEach(({ request }) => clean(request));
+// a test that failed may have left the second review stopped
+const tidy = async ({ request }: { request: APIRequestContext }) => {
+  await request.get(`${B.at}/vs/loader.js`).catch(() => request.get(`${ctl}/restart?downMs=0`));
+  await clean(request);
+};
+test.beforeEach(tidy);
+test.afterEach(tidy);
 
 test("geam start turns the open window to the new review, without loading the page; what was typed is there on the way back", async ({ page, request }) => {
   const id = await comment(request, A, "pkg/util.py", 2, "why hello?");
@@ -69,7 +74,7 @@ test("a review that ends leaves the row and the open menu; the window showing it
   await expect(page.locator("#tabs a")).toHaveCount(2);
   await page.locator("#reviews-btn").click();
   await expect(page.locator("#reviews li")).toHaveCount(2);
-  const back = request.get(`${ctl}/restart?downMs=16000`, { timeout: 30_000 });
+  await request.get(`${ctl}/stop`);
   await expect(page.locator("#tabs a")).toHaveCount(1, { timeout: 12_000 });
   await expect(page.locator("#reviews li")).toHaveCount(1);
   await expect(page.locator("#net")).toContainText("This review does not answer");
@@ -81,7 +86,7 @@ test("a review that ends leaves the row and the open menu; the window showing it
   await page.locator("#files .file", { hasText: "util.py" }).click();
   expect(await code(page)).toContain("def wave()");
   expect(await samePage(page)).toBe(true);
-  await back;
+  await request.get(`${ctl}/restart?downMs=0`);
   await expect(page.locator("#tabs a")).toHaveCount(2, { timeout: 12_000 });
 });
 

@@ -26,9 +26,10 @@ messaging socket, so no herdr needed) or else `HERDR_PANE_ID` and `HERDR_SOCKET_
 questions should go; the page's pill says which ("Claude attached · socket" or "· herdr"). Questions
 arrive framed as a message from another Claude session: they are the reviewer's. Started any other way
 the page says "no Claude session" and nothing reaches you. The first start fetches the image (or, from a source checkout of geam, builds it: a few minutes); later starts take seconds. `geam start` on a
-review that is already running just reopens the window.
+review that is already running just shows it again. One window shows all reviews: when it is open, `geam start` switches it
+to this review instead of opening another.
 
-Other commands: `geam url` (the address, with its token), `geam open`, `geam list` (all open reviews, in a window; the
+Other commands: `geam url` (the address, with its token), `geam open`, `geam list` (all open reviews, in the window; the
 page's own **Reviews** menu has them too), `geam status`, `geam stop`
 (threads are kept), `geam version`, `geam build` (a source checkout, after pulling new code).
 

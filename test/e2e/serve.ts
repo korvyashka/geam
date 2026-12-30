@@ -60,6 +60,7 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === "/code") return new Response(newPairing(phone));
     if (url.pathname === "/code5") return new Response(newPairing(phone5));
+    if (url.pathname === "/stop") return two.stop(), new Response("stopped"); // until the next /restart
     if (url.pathname !== "/restart") return new Response("not found", { status: 404 });
     // stopped for a moment, then up again at the same port and token, maybe as another build
     two.stop();
