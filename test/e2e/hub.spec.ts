@@ -84,6 +84,7 @@ test("a review that ends leaves the row and the open menu; the window showing it
   await expect(page.locator("#net")).toBeHidden();
   await expect(page.locator("#conn")).toHaveText("live");
   await page.locator("#files .file", { hasText: "util.py" }).click();
+  await expect(page.locator("#filename")).toHaveText("pkg/util.py");
   expect(await code(page)).toContain("def wave()");
   expect(await samePage(page)).toBe(true);
   await request.get(`${ctl}/restart?downMs=0`);
