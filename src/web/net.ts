@@ -14,6 +14,8 @@ const GRACE = 3_000;
 export type NetOptions = {
   /** the server is on this machine: it is there without the internet too, but Claude is not */
   local: boolean;
+  /** what does not answer when the server is silent */
+  name: string;
   /** a small request to the review's server */
   ask(signal: AbortSignal): Promise<Response>;
   /** why() changed */
@@ -75,11 +77,13 @@ export function watchNet(o: NetOptions) {
   return {
     probe,
     why,
+    /** what is wrong, also before it is said */
+    cause: () => down,
     /** requests are of no use now */
     down: () => down !== "",
     up: () => set(""),
     tell,
     text: (w: Why = why() || down || "internet") =>
-      `${{ "": "", internet: "No internet", server: o.local ? "geam does not answer" : "This review does not answer", out: "This browser is no longer let in" }[w]} — Claude is not available now`,
+      `${{ "": "", internet: "No internet", server: `${o.name} does not answer`, out: "This browser is no longer let in" }[w]} — Claude is not available now`,
   };
 }

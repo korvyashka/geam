@@ -192,7 +192,10 @@ describe("the list server", async () => {
     expect(csp).toContain(`script-src 'self' ${PHONE};`);
     expect(csp).toContain(`connect-src 'self' ws://${HOST};`);
     expect(csp).not.toContain("127.0.0.1");
-    expect(JSON.stringify([...page.headers]) + (await page.text())).not.toContain(one.token);
+    const html = await page.text();
+    expect(JSON.stringify([...page.headers]) + html).not.toContain(one.token);
+    expect(html).not.toContain("data-desk"); // this machine's own window alone hears of geam start
+    expect((await ask("/ws", { cookie })).status).toBe(404);
     for (const f of ["app.js", "boot.js", "style.css"]) expect([f, (await ask(`/r/${one.key}/${f}`, { cookie })).status]).toEqual([f, 200]);
     expect((await (await ask(`/r/${two.key}/api/info`, { cookie })).json()).repo).toBe(two.repo);
     const file = await ask(`/r/${one.key}/api/file?path=pkg%2Fmain.py`, { cookie });

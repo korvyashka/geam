@@ -7,7 +7,7 @@ import { PYTHON, registerPython } from "./python";
 import { wireTouch } from "./touch";
 import { contentPath, filePath, Keeper } from "./keep";
 import { watchNet } from "./net";
-import { reviewRow, type Review } from "../server/row";
+import { reviewRow, reviewTab, type Review } from "../server/row";
 import { statusLine, type Status } from "../server/status";
 
 declare const monaco: any;
@@ -53,9 +53,14 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 const token = new URLSearchParams(location.search).get("t") ?? "";
 const auth: Record<string, string> = token ? { "x-geam-token": token } : {};
 
-/** On a phone (src/server/hub.ts) the page is at /r/<key>/, and shows the other reviews by itself; at / otherwise. */
+/**
+ * At /r/<key>/, on a phone (src/server/hub.ts) and in this machine's one window (src/server/desk.ts), the page shows the
+ * other reviews by itself. A review's own server has it at /.
+ */
 const underPath = /^\/r\/([0-9a-f]+)\//.exec(location.pathname)?.[1];
-/** The review shown: its key on a phone, "" otherwise. */
+/** This machine's one window, which `geam start` turns to its review. */
+const desk = document.documentElement.dataset.desk !== undefined;
+/** The review shown: its key, "" at a review's own server. */
 let review = underPath ?? "";
 /** Goes up when the page turns to another review: what was asked for the one before is dropped when it arrives. */
 let epoch = 0;
@@ -64,7 +69,7 @@ const ownKey = (key: string) => (review ? `${key}:${review}` : key);
 
 // ---------- requests; without the network, what was kept (keep.ts) ----------
 // On this machine the server stays reachable without the internet: nothing needs to go on the disk.
-const keeper = new Keeper(Boolean(underPath));
+const keeper = new Keeper(Boolean(underPath) && !desk);
 keeper.hold(review);
 /** Files opened that are not in the branch's changes, and those opened before they were kept. */
 const opened = new Map<string, unknown>();
@@ -76,7 +81,8 @@ class Unavailable extends Error {}
 
 const at = (id: string, path: string) => (id ? `/r/${id}${path}` : path);
 const net = watchNet({
-  local: !underPath,
+  local: !underPath || desk,
+  name: underPath ? "This review" : "geam",
   ask: (signal) => fetch(at(review, "/api/status"), { headers: auth, cache: "no-store", signal }),
   changed: () => {
     renderNet();
@@ -627,7 +633,7 @@ function showHelp(on: boolean) {
 }
 
 // ---------- the open reviews: this window switches to the one you click (src/server/desk.ts) ----------
-/** The list's address, by the name this page uses for this machine; "" on a phone, where this page has it (listReviews). */
+/** The list's address, by the name this page uses for this machine; "" where this page has the list (listReviews). */
 let listAt = "";
 let hasList = false;
 function wireReviews(port: number | null) {
@@ -640,6 +646,7 @@ function wireReviews(port: number | null) {
   window.addEventListener("pointerdown", (e) => {
     if (!(e.target as HTMLElement).closest?.("#reviews, #reviews-btn")) showReviews(false);
   }, true);
+  if (desk) drawTabs();
   $("#reviews").onkeydown = (e) => {
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (!step) return;
@@ -662,6 +669,11 @@ function showReviews(on: boolean) {
     el.style.left = `${Math.max(8, Math.min(b.left, innerWidth - el.offsetWidth - 8))}px`;
   };
   place();
+  void fillReviews(place);
+}
+/** The menu's rows, from the server; again while it is open when they change. */
+async function fillReviews(place: () => void) {
+  const el = $("#reviews");
   const list = async () => {
     if (underPath) return listReviews();
     // the browser's cookie for this review lets it in
@@ -669,15 +681,17 @@ function showReviews(on: boolean) {
     if (!r.ok) throw new Error(`${r.status}`);
     return ((await r.json()) as { reviews: Review[] }).reviews;
   };
-  list()
+  await list()
     .then((reviews) => {
+      const on = (document.activeElement as HTMLElement | null)?.closest("#reviews a")?.getAttribute("href");
       el.innerHTML = `<ul>${reviews.map((r) => reviewRow(r, r.here ? "#" : underPath ? `/r/${r.key}/` : `${listAt}/go/${r.key}`)).join("")}</ul>${reviews.length < 2 ? "<p>No other review is open.</p>" : ""}`;
       const here = el.querySelector<HTMLElement>(".here a");
       if (here) here.onclick = (e) => {
         e.preventDefault();
         showReviews(false);
       };
-      if (!el.hidden) (el.querySelector<HTMLElement>("li:not(.here) a") ?? here)?.focus();
+      const before = [...el.querySelectorAll<HTMLElement>("a")].find((a) => a.getAttribute("href") === on);
+      if (!el.hidden) (before ?? el.querySelector<HTMLElement>("li:not(.here) a") ?? here)?.focus();
     })
     .catch(() => (el.innerHTML = "<p>The list does not answer. Run <code>geam list</code> to start it again.</p>"))
     .finally(place);
@@ -2156,7 +2170,7 @@ async function keepAll() {
 }
 if (underPath) setInterval(() => document.hidden || net.down() || keepSoon(), 60_000);
 
-// ---------- on a phone: from one review to another, and the list, without loading the page again ----------
+// ---------- at /r/<key>/: from one review to another, and the list, without loading the page again ----------
 /** The open reviews, from the server. */
 async function askReviews(): Promise<Review[]> {
   const { reviews } = await ask("", "/reviews.json");
@@ -2180,12 +2194,21 @@ const lastFile = {
   get: (key: string) => sessionStorage.getItem(`geam.lastFile:${key}`),
   set: (key: string, path: string) => sessionStorage.setItem(`geam.lastFile:${key}`, path),
 };
+/** Does another review answer, where the one shown does not? It may have ended, and the network be fine. */
+const answers = (key: string) =>
+  ask(key, "/api/status", undefined, AbortSignal.timeout(3000)).then(
+    () => true,
+    () => false,
+  );
+/** Only what was kept of this review is to be had. */
+const cutOff = async (key: string) => net.down() && !(net.cause() === "server" && (await answers(key)));
 let turning = 0;
 /** Turn the page to another review. False when it is not to be had. */
 async function turnTo(key: string): Promise<boolean> {
   const mine = ++turning;
   if (key === review) return true;
-  if (net.down() && !(await keeper.get(key, "/api/files"))) return false;
+  const cut = await cutOff(key);
+  if (cut && !(await keeper.get(key, "/api/files"))) return false;
   // a comment on its way: a moment for its answer (it is looked for later if there is none, see Unsure)
   if (writing.size) await Promise.race([Promise.allSettled([...writing]), new Promise((r) => setTimeout(r, 4000))]);
   await new Promise((r) => setTimeout(r, 0));
@@ -2193,6 +2216,8 @@ async function turnTo(key: string): Promise<boolean> {
   leave();
   review = key;
   keeper.hold(key);
+  if (!cut) net.up(); // it was the review before that did not answer
+  if (desk) drawTabs();
   try {
     await loadReview(lastFile.get(key));
   } catch (e) {
@@ -2256,7 +2281,7 @@ async function drawHome() {
 }
 /** Go to a review from a list; `replace` when a review, not the list, is what Back would lead to. */
 async function goReview(key: string, replace = false) {
-  if (key !== review && net.down() && !(await keeper.get(key, "/api/files"))) return toast(`${net.text().split(" — ")[0]}, and that review was not kept on this device`, true);
+  if (key !== review && (await cutOff(key)) && !(await keeper.get(key, "/api/files"))) return toast(`${net.text().split(" — ")[0]}, and that review was not kept on this device`, true);
   history[replace ? "replaceState" : "pushState"]({ geam: true }, "", `/r/${key}/`);
   showHome(false);
   showDrawer(false);
@@ -2287,7 +2312,50 @@ function wireHome() {
   });
   wireRows($("#home"), false);
   wireRows($("#reviews"), true);
+  wireRows($("#tabs"), true);
   setInterval(() => $("#home").hidden || document.hidden || void drawHome(), 15_000);
+}
+
+// ---------- this machine's one window (src/server/desk.ts): its own connection, and the open reviews in a row ----------
+let openNow: Review[] = [];
+function drawTabs() {
+  const row = openNow.map((r) => reviewTab({ ...r, here: r.key === review }, `/r/${r.key}/`)).join("");
+  // a row of the one review that is shown says nothing
+  document.documentElement.classList.toggle("tabs", openNow.some((r) => r.key !== review));
+  const el = $("#tabs");
+  if (el.dataset.drawn === row) return;
+  el.innerHTML = el.dataset.drawn = row;
+  el.querySelector(".here")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+/** Which reviews are open, and which one to show, are heard here, whatever becomes of the review shown. */
+function wireWindow() {
+  const ws = new WebSocket(new URL("/ws", location.href.replace(/^http/, "ws")));
+  const used = () => ws.readyState === WebSocket.OPEN && ws.send('{"focus":true}'); // of two windows, the one used last turns
+  window.addEventListener("focus", used);
+  ws.onopen = () => document.hasFocus() && used();
+  ws.onclose = () => {
+    window.removeEventListener("focus", used);
+    setTimeout(wireWindow, 1500);
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "reviews") {
+      openNow = m.reviews;
+      const answered = openNow.reduce((n, r) => n + r.waiting, 0);
+      document.title = `${answered ? `(${answered}) ` : ""}geam reviews`; // bin/geam finds the window by it
+      drawTabs();
+      if (!$("#home").hidden) void drawHome();
+      if (!$("#reviews").hidden) void fillReviews(() => {});
+    }
+    if (m.type !== "open") return;
+    ws.send(JSON.stringify({ opened: m.n }));
+    window.focus(); // where the browser lets it
+    showReviews(false);
+    if (m.key) return void goReview(m.key, $("#home").hidden);
+    if (!$("#home").hidden) return;
+    history.pushState({ geam: true }, "", "/");
+    showHome(true);
+  };
 }
 
 // ---------- start ----------
@@ -2438,8 +2506,10 @@ function wireHome() {
   $<HTMLInputElement>("#split").onchange = (e) =>
     diffEditor.updateOptions({ renderSideBySide: (e.target as HTMLInputElement).checked && !phone });
   window.addEventListener("keydown", (e) => {
-    if (e.altKey && e.key === "ArrowLeft") back();
-    if (e.altKey && e.key === "ArrowRight") forward();
+    if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault(); // the browser's own Back would leave the review
+    if (e.key === "ArrowLeft") back();
+    else forward();
   });
 
   $("#finish").onclick = finishReview;
@@ -2448,7 +2518,12 @@ function wireHome() {
   // after a reload for a newer build, the file that was in view; otherwise the first one
   const reopen = sessionStorage.getItem("geam.reopen");
   sessionStorage.removeItem("geam.reopen");
-  await loadReview(reopen);
+  if (desk) document.title = "geam reviews";
+  try {
+    await loadReview(reopen);
+  } finally {
+    if (desk) wireWindow(); // also when this review cannot be shown: another one can
+  }
   // a browser fetches a font when it first draws with it: the + and − beside a diff's lines, bold text
   for (const f of ["16px codicon", "700 16px 'JetBrains Mono'", "400 16px Inter", "500 16px Inter", "600 16px Inter"]) document.fonts.load(f).catch(() => {});
   // the bundled fonts arrive after Monaco measured its text; measure again so the cursor lines up

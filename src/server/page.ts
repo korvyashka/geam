@@ -61,3 +61,29 @@ export function secured(res: Response): Response {
   res.headers.set("referrer-policy", "no-referrer");
   return res;
 }
+
+/** Which version of the page this server hands out: its files change exactly when an open page would be out of date. */
+export async function pageBuild(): Promise<string> {
+  let h = 0n;
+  for (const f of ["dist/web/app.js", "src/web/boot.js", "src/web/index.html", "src/web/style.css"]) {
+    const file = Bun.file(join(APP, f));
+    if (await file.exists()) h = Bun.hash(await file.arrayBuffer(), h) as bigint;
+  }
+  return h.toString(36);
+}
+
+const FILES: Record<string, string> = { "app.js": "dist/web/app.js", "boot.js": "src/web/boot.js", "style.css": "src/web/style.css" };
+/**
+ * A file of the page by its name, "" for the page itself; null when it is none of them. `list` as for policy();
+ * `desk` tells the page that it is this machine's one window (desk.ts).
+ */
+export function pageFile(name: string, origin: string, o: { list?: number | null; desk?: boolean } = {}): Promise<Response> | null {
+  if (Object.hasOwn(FILES, name)) return Promise.resolve(new Response(Bun.file(join(APP, FILES[name]))));
+  if (name !== "" && name !== "index.html") return null;
+  return (async () => {
+    const html = await Bun.file(join(APP, "src/web/index.html")).text();
+    return new Response(o.desk ? html.replace("<html ", "<html data-desk ") : html, {
+      headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy(origin, o.list) },
+    });
+  })();
+}

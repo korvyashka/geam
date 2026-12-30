@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # geam: code review in one window. Everything runs in Docker; this script only drives `docker`.
 #
-#   geam start [BASE]     start a review of the current repo (or worktree) and open the window
+#   geam start [BASE]     start a review of the current repo (or worktree) and show it in the geam window
 #   geam start --in-herdr [BASE]   the same, shown in a herdr pane beside this one (terminal-browser)
 #   geam reply ID [TEXT]  answer a question in thread ID (text from stdin when omitted); from any folder
 #   geam hook prompt|tool|stop  the Claude Code hooks (hooks/hooks.json): hook JSON on stdin
-#   geam open | url       reopen the window (no review here: the list) | print its address
-#   geam list             the open reviews in a window of their own; a click opens one
+#   geam open | url       show the review in the window again (no review here: the list) | print its own address
+#   geam list             the list of open reviews in the window; a click opens one
 #   geam phone            the open reviews on your phone, at the address GEAM_LISTEN sets: prints the link
 #   geam phone --pair | --off   a link for one more phone or browser | end phone access, forget the paired phones
 #   geam stop             end the review (threads stay saved)
@@ -16,8 +16,9 @@
 #   geam build            build the image (from a source checkout)
 #   geam uninstall        remove the command and the images; asks before deleting the saved reviews
 #
-# GEAM_LISTEN (one IPv4 address of this machine), GEAM_PHONE_PORT and GEAM_STATE (the folder geam keeps its state
-# in) are read from the environment, else from ~/.config/geam/config, lines of NAME=value.
+# GEAM_LISTEN (one IPv4 address of this machine), GEAM_PHONE_PORT, GEAM_STATE (the folder geam keeps its state in) and
+# GEAM_WINDOWS (one: a single window shows every review, the default; each: a window for each review) are read from the
+# environment, else from ~/.config/geam/config, lines of NAME=value.
 set -euo pipefail
 
 # The GitHub repo, owner/name: the one place it is written. Images, releases and the plugin all follow it.
@@ -229,6 +230,52 @@ open_window() {
     --no-first-run --no-default-browser-check >/dev/null 2>&1 < /dev/null &
 }
 
+# ---- One window for all reviews: the list server's page (src/server/desk.ts). That server knows whether the window is
+# open, and turns it to a review.
+
+# Ask the list server at $1, with its token, for path $2; a third argument is posted. The token goes in on stdin, not on
+# the command line, where ps would show it.
+ask_list() {
+  local how=(-s --noproxy '*' --max-time 25 -K -)
+  [ $# -lt 3 ] || how+=(--data-raw "$3")
+  printf 'header = "x-geam-token: %s"\n' "$(cat "$LIST_DIR/token")" | curl "${how[@]}" "$1$2" 2>/dev/null
+}
+
+# The window to the front, on an X11 desktop with wmctrl; elsewhere the desktop allows no program to do it.
+raise_window() {
+  local id
+  command -v wmctrl >/dev/null || return 0
+  id=$(wmctrl -lx 2>/dev/null | awk '$3 ~ /\.geam$/ && /geam reviews$/ { print $1; exit }') || return 0
+  [ -z "$id" ] || wmctrl -i -a "$id" >/dev/null 2>&1 || true
+}
+
+# Show review $1 (its key; nothing for the list) in the window that is open, else in a new one. Where the list server
+# does not show it (it does not run, or the review is of a geam from before it), or with GEAM_WINDOWS=each, the page at
+# address $2 gets a window of its own.
+show_window() {
+  local key=$1 url=$2 at said="" s=0 windows
+  [ "${GEAM_NO_WINDOW:-}" = 1 ] && return
+  windows=$(setting GEAM_WINDOWS) || true
+  case ${windows:-one} in
+    one|each) ;;
+    *) echo "geam: GEAM_WINDOWS is one or each, not $windows; taking it as one" >&2; windows=one ;;
+  esac
+  if [ "${windows:-one}" = one ] && [ -n "$LIST_UP" ]; then
+    at=$(list_url)
+    # it may have started just now: 7, 52 and 56 are curl's words for nobody there yet
+    for _ in $(seq 1 25); do
+      s=0
+      said=$(ask_list "${at%%/\?*}" /open "$key") || s=$?
+      case $s in 7|52|56) sleep 0.2 ;; *) break ;; esac
+    done
+    case $said in
+      shown) raise_window; echo "geam: shown in the geam window that is open"; return ;;
+      none) url=$at${key:+&open=$key} ;;
+    esac
+  fi
+  open_window "$url"
+}
+
 # Builds use Docker's own network; GEAM_BUILD_NETWORK (e.g. host) picks another, for a machine that needs it.
 docker_build() { docker build ${GEAM_BUILD_NETWORK:+--network "$GEAM_BUILD_NETWORK"} "$@"; }
 
@@ -350,11 +397,13 @@ LIST_DIR="$STATE_ROOT/list"
 list_name() { echo "geam-list-$(key_for "$STATE_ROOT")"; }
 list_url() { echo "http://127.0.0.1:$(cat "$LIST_DIR/port")/?t=$(cat "$LIST_DIR/token")"; }
 
-# The list server $1, started, at port $2 here and, when given, at $3 (<address>:<port>) for the phones
+# The list server $1, started, at port $2 here and, when given, at $3 (<address>:<port>) for the phones. $4: how many
+# windows were open at the one before it.
 list_run() {
   local how=(--rm)
   # with phone access it comes back after a reboot
   [ -z "$3" ] || how=(--restart unless-stopped -p "$3:7778" --mount "type=bind,src=$PHONE_DIR,dst=/state")
+  [[ ! ${4:-} =~ ^[1-9] ]] || how+=(-e GEAM_WINDOW_OPEN=1)
   docker rm -f "$1" >/dev/null 2>&1 || true
   docker run -d --init --name "$1" --user "$(id -u):$(id -g)" --network "$1" -p "127.0.0.1:$2:7777" "${how[@]}" \
     --mount "type=bind,src=$STATE_ROOT,dst=/reviews,readonly" \
@@ -364,11 +413,13 @@ list_run() {
 }
 
 # The list server, running, from the image in use, at its addresses: left alone when it is, else started (anew). One
-# geam at a time does this. PHONE_UP says whether the phones reach it; when they cannot, the list here still runs.
+# geam at a time does this. LIST_UP says that it runs, PHONE_UP that the phones reach it too: when they cannot, the list
+# here still runs.
 PHONE_UP=""
+LIST_UP=""
 list_server() {
   local s=0
-  PHONE_UP=""
+  PHONE_UP="" LIST_UP=""
   mkdir -p "$LIST_DIR"
   (
     flock -w 30 9 2>/dev/null || true
@@ -387,13 +438,16 @@ list_server() {
     fi
     reviews_network "$name" || exit 1
     # image and addresses as they should be?
-    if [ "$(docker inspect -f '{{.State.Running}} {{.Image}}{{range .HostConfig.PortBindings}}{{range .}} {{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$name" 2>/dev/null)" != \
-      "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) 127.0.0.1:$port${phone:+ $phone}" ]; then
+    now=$(docker inspect -f '{{.State.Running}} {{.Image}}{{range .HostConfig.PortBindings}}{{range .}} {{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$name" 2>/dev/null) || true
+    if [ "$now" != "true $(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null) 127.0.0.1:$port${phone:+ $phone}" ]; then
+      open=""
+      # only when it runs: something else at its port is not to get the token
+      if [[ $now == true\ * ]]; then open=$(ask_list "http://127.0.0.1:$port" /windows) || true; fi
       docker rm -f "$name" >/dev/null 2>&1 || true
       old_phone_server_off
       while port_busy "$port"; do port=$((port + 1)); done
-      if ! list_run "$name" "$port" "$phone"; then
-        [ -n "$phone" ] && list_run "$name" "$port" "" || exit 1
+      if ! list_run "$name" "$port" "$phone" "$open"; then
+        [ -n "$phone" ] && list_run "$name" "$port" "" "$open" || exit 1
         echo "geam: could not listen on $phone. Is GEAM_LISTEN an address of this machine? When something else has the port, pick another with GEAM_PHONE_PORT" >&2
         bad=1
       fi
@@ -410,6 +464,7 @@ list_server() {
     echo "geam: could not start the list of open reviews" >&2
     return 1
   fi
+  LIST_UP=1
 }
 
 # The first builds with geam phone had a server and a docker network for the phones alone, both named geam-phone: this
@@ -442,7 +497,7 @@ cmd_list() {
   answers "${url%%/\?*}" || return 1
   echo "geam: the open reviews:"
   echo "$url"
-  open_window "$url"
+  show_window "" "$url"
 }
 
 # ---- The reviews on your phone: the list server (above) also shows the open reviews at http://<address>:<port>, the
@@ -532,7 +587,7 @@ cmd_open() {
     return
   fi
   list_server || true
-  open_window "$(url_of "$name" "$STATE_ROOT/${name#geam-}")" || failed=1
+  show_window "${name#geam-}" "$(url_of "$name" "$STATE_ROOT/${name#geam-}")" || failed=1
   phone_show || true
   # without a browser here, the phone's link is the way in
   [ -z "$failed" ] || [ -f "$PHONE_DIR/origin" ]
@@ -555,7 +610,7 @@ cmd_start() {
     echo "geam: review already running for $repo"
     echo "geam: $(url_of "$name" "$dir")"
     list_server || true
-    if [ -n "$in_herdr" ]; then open_in_herdr "$(url_of "$name" "$dir")" "$name"; else open_window "$(url_of "$name" "$dir")" || true; fi
+    if [ -n "$in_herdr" ]; then open_in_herdr "$(url_of "$name" "$dir")" "$name"; else show_window "${name#geam-}" "$(url_of "$name" "$dir")" || true; fi
     phone_show || true
     return
   fi
@@ -619,7 +674,7 @@ cmd_start() {
   echo "geam: $url"
   list_server || true # before the window: the page looks for it as it loads
   # the review runs either way: when no window opens, the address above is the way in
-  if [ -n "$in_herdr" ]; then open_in_herdr "$url" "$name"; else open_window "$url" || true; fi
+  if [ -n "$in_herdr" ]; then open_in_herdr "$url" "$name"; else show_window "${name#geam-}" "$url" || true; fi
   phone_show || true
 }
 

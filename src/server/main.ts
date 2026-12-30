@@ -10,7 +10,7 @@ import { ThreadStore, type Thread } from "./threads";
 import { FixTracker } from "./fix";
 import { SendLog, type Sent } from "./sends";
 import { changedSince, fingerprint, ViewedStore } from "./viewed";
-import { cookieName, HERE, policy, publicFile, secured } from "./page";
+import { cookieName, HERE, pageBuild, pageFile, publicFile, secured } from "./page";
 import { proof } from "./phone";
 import { finished, oneLine, workingOn, type Status } from "./status";
 
@@ -35,17 +35,6 @@ export type Options = {
   /** Which version of the page this server hands out; a page that sees another one after a reconnect reloads. */
   build?: string;
 };
-
-const APP = resolve(import.meta.dir, "../..");
-/** The page's own files: they change exactly when an open page would be out of date. */
-async function pageBuild(): Promise<string> {
-  let h = 0n;
-  for (const f of ["dist/web/app.js", "src/web/boot.js", "src/web/index.html", "src/web/style.css"]) {
-    const file = Bun.file(join(APP, f));
-    if (await file.exists()) h = Bun.hash(await file.arrayBuffer(), h) as bigint;
-  }
-  return h.toString(36);
-}
 
 /** Where a path really leads, symlinks followed: the real path of its nearest part that exists, then the rest. */
 function realOf(abs: string): string {
@@ -346,18 +335,11 @@ export async function startServer(o: Options) {
     if (p === "/ws") {
       return srv.upgrade(req) ? undefined : new Response("websocket expected", { status: 400 });
     }
-    if (p === "/" || p === "/index.html") {
-      return new Response(Bun.file(join(APP, "src/web/index.html")), {
-        headers: {
-          "content-type": "text/html; charset=utf-8",
-          "set-cookie": `${cookie}=${o.token}; HttpOnly; SameSite=Strict; Path=/`,
-          "content-security-policy": policy(origin, listPort()),
-        },
-      });
+    const page = await pageFile(p.slice(1), origin, { list: listPort() });
+    if (page) {
+      if (p === "/" || p === "/index.html") page.headers.set("set-cookie", `${cookie}=${o.token}; HttpOnly; SameSite=Strict; Path=/`);
+      return page;
     }
-    if (p === "/app.js") return new Response(Bun.file(join(APP, "dist/web/app.js")));
-    if (p === "/boot.js") return new Response(Bun.file(join(APP, "src/web/boot.js")));
-    if (p === "/style.css") return new Response(Bun.file(join(APP, "src/web/style.css")));
     if (p === "/internal/reply" && req.method === "POST") {
       const body = await req.json().catch(() => ({}));
       if (!threads.get(body.id)) return json({ error: `no thread ${body.id}` }, 404);
