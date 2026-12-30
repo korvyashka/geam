@@ -11,6 +11,14 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Changed
 
+- One geam window shows every review, as on the phone. `geam start` and `geam open` switch the window that is open to the
+  review instead of opening another, and bring it to the front where the desktop allows it (X11 with `wmctrl`). The open
+  reviews stand in a row above the files: those where Claude answered are marked, one that ends leaves the row.
+  `GEAM_WINDOWS=each` (in the environment or `~/.config/geam/config`) keeps a window for each review. The window has an
+  address of its own, so theme and text size start anew there, and a draft typed in an old window stays at that
+  review's own address (`geam url`).
+- The list servers hand out the page themselves, so a review that still runs an older geam opens in the same page, on
+  the phone too.
 - The filter above the file list matches as fuzzily as Ctrl+P (`crtpy` finds `shop/cart.py`), still only over
   the changed files, with the best match first; an empty filter keeps the normal order.
 - Thread → its fix is a regular feature now, always on: under Claude's answer, the files it changed while

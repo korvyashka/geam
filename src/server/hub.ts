@@ -2,11 +2,11 @@
 //   /pair      pairs a phone, once per code; its cookie then opens everything below
 //   /          the open reviews
 //   /reviews.json  the same, for the page, which switches between them by itself
-//   /r/<key>/  one review, passed on to its own server. The review's token is added here and
-//              never reaches the phone.
-import { policy, publicFile, secured } from "./page";
+//   /r/<key>/  one review: the page, and its data from the review's own server (pass.ts)
+import { publicFile, secured } from "./page";
+import { passOn, type Live } from "./pass";
 import { originFor, pair, paired } from "./phone";
-import { AS, gonePage, html, KEY, listPage, openReviews } from "./reviews";
+import { html, listPage, openReviews } from "./reviews";
 
 export type HubOptions = {
   port: number;
@@ -19,10 +19,6 @@ export type HubOptions = {
   at: (key: string) => string;
 };
 
-type Live = { to: string; token: string; up?: WebSocket };
-
-/** The routes of a review the page itself uses (not /internal, which is the session's). */
-const PAGE = /^(|index\.html|app\.js|boot\.js|style\.css|ws|api\/.*)$/;
 const COOKIE = "geam_phone"; // plain http: no Secure, so no __Host- either
 const YEARLONG = 400 * 24 * 3600; // the longest browsers keep a cookie; every visit starts it again
 
@@ -37,7 +33,7 @@ fetch("/pair", { method: "POST", body: location.hash.slice(1) }).then(
 
 // The list keeps itself true, and stays when the network goes: loading the page then would leave the browser's error in
 // its place. A review takes the list's place in the history: its page brings a list of its own (web/app.ts).
-const LIST_JS = `const main = document.querySelector("main");
+export const LIST_JS = `const main = document.querySelector("main");
 const say = document.querySelector("#say");
 const get = (url) => fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) }).then(
   (r) => ((say.hidden = true), r),
@@ -53,6 +49,7 @@ const look = async () => {
 setInterval(look, 15000);
 document.addEventListener("visibilitychange", look);
 addEventListener("online", look);
+addEventListener("reviews", look); // this machine's window hears of a change (desk.ts)
 addEventListener("offline", look);
 addEventListener("click", async (e) => {
   const a = e.target.closest("a");
@@ -64,6 +61,7 @@ addEventListener("click", async (e) => {
 
 export function startHub(o: HubOptions) {
   const { running, list } = openReviews(o.reviews, o.at);
+  const pass = passOn({ running });
 
   const server = Bun.serve<Live>({
     port: o.port,
@@ -97,43 +95,12 @@ export function startHub(o: HubOptions) {
       if (p === "/") return remember(listPage(await list(), (key) => `/r/${key}/`, "/list.js"), secret);
       if (p === "/list.js") return secured(new Response(LIST_JS, { headers: { "content-type": "text/javascript; charset=utf-8" } }));
       if (p === "/reviews.json") return secured(Response.json({ reviews: await list() }, { headers: { "cache-control": "no-store" } }));
-      const m = /^\/r\/([^/]+)(?:\/(.*))?$/.exec(p);
-      if (!m || !KEY.test(m[1])) return text("not found", 404);
-      const [, key, rest] = m;
-      if (rest === undefined) return secured(new Response(null, { status: 302, headers: { location: `/r/${key}/` } }));
-      if (!PAGE.test(rest) || /%2f|%5c|%2e/i.test(rest)) return text("not found", 404);
-      const u = await running(key);
-      if (!u) return secured(gonePage());
-      if (rest === "ws")
-        return srv.upgrade(req, { data: { to: `ws://${u.at}/ws`, token: u.token } }) ? undefined : text("websocket expected", 400);
-
-      const headers: Record<string, string> = { ...AS, "x-geam-token": u.token };
-      const type = req.headers.get("content-type");
-      if (type) headers["content-type"] = type;
-      try {
-        const r = await fetch(`http://${u.at}/${rest}${url.search}`, {
-          method: req.method,
-          headers,
-          body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
-          redirect: "manual",
-        });
-        // only what the page needs: the review's own cookie holds its token
-        const res = new Response(r.body, { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/octet-stream" } });
-        if (r.headers.has("content-security-policy")) res.headers.set("content-security-policy", policy(origin));
-        return secured(res);
-      } catch {
-        return text("the review does not answer", 502);
-      }
+      return pass.answer(req, srv, url, origin);
     },
     websocket: {
-      open(ws) {
-        const up = new WebSocket(ws.data.to, { headers: { ...AS, "x-geam-token": ws.data.token } } as unknown as string[]);
-        ws.data.up = up;
-        up.onmessage = (m) => void ws.send(String(m.data));
-        up.onclose = up.onerror = () => ws.close(); // the page connects again by itself
-      },
+      open: pass.open,
       message() {}, // the page sends nothing
-      close: (ws) => ws.data.up?.close(),
+      close: pass.close,
     },
   });
   return { port: server.port as number, stop: () => void server.stop(true) };

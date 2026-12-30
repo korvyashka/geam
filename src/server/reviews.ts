@@ -59,11 +59,11 @@ export function openReviews(reviews: string, at: (key: string) => string) {
 }
 
 /** A small page of its own: the list, or a line that says why there is none. */
-export const html = (body: string, status = 200, head = "") =>
+export const html = (body: string, status = 200) =>
   new Response(
     `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>geam</title><link rel="icon" href="/icon/geam-192.png" /><link rel="apple-touch-icon" href="/icon/geam-192.png" />${head}
+<title>geam</title><link rel="icon" href="/icon/geam-192.png" /><link rel="apple-touch-icon" href="/icon/geam-192.png" />
 <style>
 :root { color-scheme: light dark; }
 body { font: 17px/1.4 system-ui, sans-serif; margin: 0 auto; max-width: 40rem; padding: 1rem; }
@@ -89,12 +89,12 @@ ${body}
     },
   );
 
-/** The page that lists them; it loads itself again, so it stays true, or has a script that sees to that. */
-export const listPage = (reviews: Review[], href: (key: string) => string, script = "") => {
+const scripts = (urls: string[]) => urls.map((u) => `<script src="${u}"></script>`).join("");
+
+/** The page that lists them; its scripts keep it true, also when the network goes. */
+export const listPage = (reviews: Review[], href: (key: string) => string, ...js: string[]) => {
   const body = reviews.length ? `<ul>${reviews.map((r) => reviewRow(r, href(r.key))).join("\n")}</ul>` : "<p>No review is open. Ask Claude to open one: this page shows it by itself.</p>";
-  return script
-    ? html(`<p id="say" role="status" hidden>No internet. The list may be old.</p><main>${body}</main><script src="${script}"></script>`)
-    : html(body, 200, '<meta http-equiv="refresh" content="15" />');
+  return html(`<p id="say" role="status" hidden>No internet. The list may be old.</p><main>${body}</main>${scripts(js)}`);
 };
 
-export const gonePage = () => html('<p>This review is not open any more.</p><a href="/">The open reviews</a>', 502);
+export const gonePage = (...js: string[]) => html(`<p>This review is not open any more.</p><a href="/">The open reviews</a>${scripts(js.filter(Boolean))}`, 502);

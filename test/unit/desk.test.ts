@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { pageBuild } from "../../src/server/page";
 import { startDesk } from "../../src/server/desk";
 import { cookieName, startServer } from "../../src/server/main";
 import { makeFixture } from "./helpers";
@@ -43,7 +44,7 @@ describe("the list server", async () => {
   test("without a token: 401 and no data anywhere", async () => {
     const wrong: Record<string, string>[] = [{}, { cookie: `${cookieName(one.token)}=wrong` }, { cookie: `${cookieName("x")}=x` }, { cookie: `geam_phone=${one.token}` }, { "x-geam-token": "wrong" }, { origin: `http://127.0.0.1:${one.srv.port}` }];
     for (const h of wrong)
-      for (const p of ["/", "/?t=", "/?t=wrong", "/reviews.json", `/go/${one.key}`, "/nope"]) {
+      for (const p of ["/", "/?t=", "/?t=wrong", `/?t=wrong&open=${one.key}`, "/reviews.json", `/go/${one.key}`, `/r/${one.key}/`, `/r/${one.key}/api/files`, `/r/${one.key}/app.js`, "/ws", "/windows", "/open", "/nope"]) {
         const r = await ask(p, h);
         expect([h, p, r.status]).toEqual([h, p, 401]);
         const said = JSON.stringify([...r.headers]) + (await r.text());
@@ -71,7 +72,7 @@ describe("the list server", async () => {
     expect(r.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(r.headers.get("referrer-policy")).toBe("no-referrer");
     const html = await r.text();
-    const items = [...html.matchAll(/<li([^>]*)><a href="\/go\/(\w+)">([\s\S]*?)<\/a>/g)].map((m) => [m[2], m[1].trim(), m[3].replace(/<[^>]+>/g, " ")]);
+    const items = [...html.matchAll(/<li([^>]*)><a href="\/r\/(\w+)\/">([\s\S]*?)<\/a>/g)].map((m) => [m[2], m[1].trim(), m[3].replace(/<[^>]+>/g, " ")]);
     expect(items.map((i) => [i[0], i[1]])).toEqual([[one.key, 'class="waiting"'], [two.key, ""]]);
     expect(items[0][2]).toContain(basename(one.repo));
     expect(items[0][2]).toContain("2 open");
@@ -104,7 +105,7 @@ describe("the list server", async () => {
       expect([origin, r.status, r.headers.get("access-control-allow-origin")]).toEqual([origin, 403, null]);
     }
     // and the rest is for no other page at all
-    for (const p of ["/", `/go/${two.key}`]) expect([p, (await ask(p, { cookie: one.cookie, origin: `http://127.0.0.1:${one.srv.port}` })).status]).toEqual([p, 403]);
+    for (const p of ["/", `/go/${two.key}`, `/r/${two.key}/`, `/r/${two.key}/api/files`, "/ws", "/windows"]) expect([p, (await ask(p, { cookie: one.cookie, origin: `http://127.0.0.1:${one.srv.port}` })).status]).toEqual([p, 403]);
   });
 
   test("a click goes on to the review, by the name the browser uses for this machine", async () => {
@@ -132,6 +133,145 @@ describe("the list server", async () => {
     writeFileSync(join(two.dir, "list"), "47901\n");
     expect(await read()).toEqual([47901, `${own} http://127.0.0.1:47901`]);
   });
+
+  test("the window opens on a review: the cookie comes with the way there, the token stays out of the address", async () => {
+    const r = await ask(`/?t=list-token&open=${two.key}`);
+    expect([r.status, r.headers.get("location")]).toEqual([302, `/r/${two.key}/`]);
+    expect(r.headers.get("set-cookie")).toBe(`${mine.cookie}; HttpOnly; SameSite=Strict; Path=/`);
+    for (const bad of ["//evil.example", "list", ""]) expect([bad, (await ask(`/?t=list-token&open=${bad}`)).status]).toEqual([bad, 200]);
+  });
+
+  test("a review under /r/<key>/: the page is this server's own, the data its review's; no token in either", async () => {
+    const page = await ask(`/r/${two.key}/`, mine);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("data-desk");
+    expect(page.headers.get("content-security-policy")).toContain(`connect-src 'self' ws://127.0.0.1:${desk.port};`);
+    expect(JSON.stringify([...page.headers]) + html).not.toContain("token-of-");
+    for (const f of ["app.js", "boot.js", "style.css"]) expect([f, (await ask(`/r/${two.key}/${f}`, mine)).status]).toEqual([f, 200]);
+    expect((await (await ask(`/r/${two.key}/api/info`, mine)).json()).repo).toBe(two.repo);
+    for (const p of ["internal/reply", "proof?n=00", "nope"]) expect([p, (await ask(`/r/${two.key}/${p}`, mine)).status]).toEqual([p, 404]);
+    const gone = await ask("/r/cccccccccccc/", mine);
+    expect(gone.status).toBe(502);
+    expect(await gone.text()).toContain('src="/window.js"'); // geam start can still turn that window to a review
+  });
+
+  test("a review on an older image: the window keeps this server's page, and never sees the other version", async () => {
+    const dir = join(root, "eeeeeeeeeeee");
+    mkdirSync(dir);
+    const old = await startServer({ repo: makeFixture(), port: 0, token: "token-of-old", stateDir: dir, build: "older" });
+    writeFileSync(join(dir, "token"), "token-of-old");
+    writeFileSync(join(dir, "port"), `${old.port}\n`);
+    try {
+      const build = await pageBuild();
+      const info = async (key: string) => (await (await ask(`/r/${key}/api/info`, mine)).json()).build;
+      expect([await info("eeeeeeeeeeee"), await info(one.key)]).toEqual([build, build]);
+      const ws = new WebSocket(`${url.replace("http", "ws")}/r/eeeeeeeeeeee/ws`, { headers: mine } as any);
+      const hello = await new Promise<string>((r) => (ws.onmessage = (m) => r(String(m.data))));
+      expect(JSON.parse(hello)).toEqual({ type: "hello", build });
+      ws.close();
+    } finally {
+      old.stop();
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  describe("the window", () => {
+    /** One open window: what it heard, and whether it answers. */
+    const win = async (answers = true, headers: Record<string, string> = mine) => {
+      const ws = new WebSocket(`${url.replace("http", "ws")}/ws`, { headers } as any);
+      const heard: any[] = [];
+      ws.onmessage = (m) => {
+        const msg = JSON.parse(String(m.data));
+        heard.push(msg);
+        if (msg.type === "open" && answers) ws.send(JSON.stringify({ opened: msg.n }));
+      };
+      await new Promise<void>((ok, no) => ((ws.onopen = () => ok()), (ws.onclose = () => no(new Error("refused")))));
+      const opens = () => heard.filter((m) => m.type === "open").map((m) => m.key);
+      const close = async () => {
+        ws.close();
+        for (let i = 0; i < 100 && (await count()) !== 0; i++) await Bun.sleep(10);
+      };
+      return { ws, heard, opens, close };
+    };
+    const geam = { "x-geam-token": "list-token" };
+    const count = async () => Number(await (await ask("/windows", geam)).text());
+    const open = async (key: string, headers: Record<string, string> = geam) => {
+      const r = await fetch(`${url}/open`, { method: "POST", body: key, headers });
+      return [r.status, await r.text()];
+    };
+
+    test("geam start turns the open window to the review; with none open it is told so", async () => {
+      expect(await count()).toBe(0);
+      const w = await win();
+      expect(await count()).toBe(1);
+      expect(await open(two.key)).toEqual([200, "shown"]);
+      expect(await open("")).toEqual([200, "shown"]); // the list
+      expect(w.opens()).toEqual([two.key, ""]);
+      expect(await open("cccccccccccc")).toEqual([404, "gone"]);
+      expect(w.opens().length).toBe(2);
+      await w.close();
+      expect(await open(two.key)).toEqual([200, "none"]);
+      // geam opens one now: a second geam start waits for it instead of opening another
+      const second = open(one.key);
+      await Bun.sleep(100);
+      const late = await win();
+      expect(await second).toEqual([200, "shown"]);
+      await late.close();
+    });
+
+    test("only geam itself may turn it: not a cookie, not another page", async () => {
+      const w = await win();
+      expect((await open(two.key, mine))[0]).toBe(403);
+      expect((await open(two.key, { ...geam, origin: "http://127.0.0.1:1" }))[0]).toBe(403);
+      expect(w.opens()).toEqual([]);
+      await expect(win(true, { ...mine, origin: "http://127.0.0.1:1" })).rejects.toThrow();
+      await w.close();
+    });
+
+    test("one that does not answer does not count; of two, the one used last turns", async () => {
+      const a = await win();
+      const b = await win();
+      a.ws.send(JSON.stringify({ focus: true }));
+      await Bun.sleep(50);
+      expect(await open(one.key)).toEqual([200, "shown"]);
+      expect([a.opens(), b.opens()]).toEqual([[one.key], []]);
+      a.ws.close();
+      await b.close();
+      const dead = await win(false);
+      expect(await open(one.key)).toEqual([200, "none"]);
+      await dead.close();
+    }, 15_000);
+
+    test("hears which reviews are open: an answer, and one that ends", async () => {
+      const dir = join(root, "ffffffffffff");
+      mkdirSync(dir);
+      const srv = await startServer({ repo: makeFixture(), port: 0, token: "token-of-f", stateDir: dir });
+      writeFileSync(join(dir, "token"), "token-of-f");
+      writeFileSync(join(dir, "port"), `${srv.port}\n`);
+      const w = await win();
+      const last = () => w.heard.filter((m) => m.type === "reviews").at(-1)?.reviews.find((r: any) => r.key === "ffffffffffff");
+      const until = async (ok: () => boolean) => {
+        for (let i = 0; i < 1000 && !ok(); i++) await Bun.sleep(10);
+        expect(ok()).toBe(true);
+      };
+      try {
+        await until(() => last()?.waiting === 0);
+        const headers = { "x-geam-token": "token-of-f" };
+        const at = `http://127.0.0.1:${srv.port}`;
+        const t = await (await fetch(`${at}/api/threads`, { method: "POST", headers, body: JSON.stringify({ path: "pkg/main.py", line: 1, text: "x", send: false }) })).json();
+        await fetch(`${at}/internal/reply`, { method: "POST", headers, body: JSON.stringify({ id: t.id, text: "because" }) });
+        await until(() => last()?.waiting === 1);
+        srv.stop();
+        await until(() => last() === undefined);
+        expect(JSON.stringify(w.heard)).not.toContain("token-of-");
+      } finally {
+        srv.stop();
+        await w.close();
+        rmSync(dir, { recursive: true });
+      }
+    }, 25_000);
+  });
 });
 
 /** One fake machine: a stub docker that remembers whether the list server runs, and one running review. */
@@ -147,7 +287,7 @@ function machine() {
   const name = `geam-list-${sha(root)}`;
   mkdirSync(join(root, key), { recursive: true });
   writeFileSync(join(root, key, "token"), "tok");
-  const f = { log: join(home, "log"), up: join(home, "up"), closed: join(home, "closed"), busy: join(home, "busy") };
+  const f = { log: join(home, "log"), up: join(home, "up"), closed: join(home, "closed"), says: join(home, "says"), busy: join(home, "busy") };
   const stub = (n: string, body: string) => {
     writeFileSync(join(bins, n), `#!/usr/bin/env bash\necho "${n} $*" >> "${f.log}"\n${body}\n`);
     chmodSync(join(bins, n), 0o755);
@@ -167,14 +307,16 @@ function machine() {
 esac
 exit 0`,
   );
-  stub("curl", "");
+  // the list server's answer to geam: what the open window did
+  stub("curl", `cat >/dev/null; [[ "$*" != */open* ]] || cat "${f.says}" 2>/dev/null; [[ "$*" != */windows* ]] || echo 1; exit 0`);
   stub("google-chrome", "");
+  stub("wmctrl", `[ "$1" != -lx ] || printf '%s\\n' '0x01  0 geam.geam  host geam' '0x02  0 x.Firefox  host geam reviews' '0x03  0 127.0.0.1.geam  host (2) geam reviews'`);
   const run = async (args: string[], env: Record<string, string> = {}, cwd = repo) => {
     rmSync(f.log, { force: true });
     const p = Bun.spawn(["bash", GEAM, ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: `${bins}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, HOME: home, GEAM_NO_WINDOW: "1", ...env } });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     const read = () => (existsSync(f.log) ? readFileSync(f.log, "utf8").trim().split("\n") : []);
-    for (let i = 0; i < 100 && env.GEAM_NO_WINDOW === "" && !read().some((l) => l.startsWith("google-chrome ")); i++) await Bun.sleep(20);
+    for (let i = 0; i < 100 && env.GEAM_NO_WINDOW === "" && !existsSync(f.says) && !read().some((l) => l.startsWith("google-chrome ")); i++) await Bun.sleep(20);
     const log = read();
     return { out, err, code, log, starts: log.filter((l) => l.startsWith("docker run") && l.includes(name)), window: log.find((l) => l.startsWith("google-chrome ")) ?? "" };
   };
@@ -249,5 +391,76 @@ describe("geam list", () => {
     const r = await m.run(["uninstall"]);
     expect(r.log).toContain(`docker rm -f ${m.name}`);
     expect(r.log).toContain(`docker network rm ${m.name}`);
+  });
+});
+
+describe("one window for all reviews", () => {
+  const WINDOW = { GEAM_NO_WINDOW: "" };
+  const own = "http://127.0.0.1:47123/?t=tok";
+
+  test("none open: geam start opens it on this review, at the list's own address", async () => {
+    for (const c of ["start", "open"]) {
+      const m = machine();
+      writeFileSync(m.f.says, "none");
+      const r = await m.run([c], WINDOW);
+      for (let i = 0; i < 100 && !readFileSync(m.f.log, "utf8").includes("google-chrome "); i++) await Bun.sleep(20);
+      const line = readFileSync(m.f.log, "utf8").split("\n").find((l) => l.startsWith("google-chrome "))!;
+      const token = readFileSync(join(m.root, "list/token"), "utf8");
+      const port = readFileSync(join(m.root, "list/port"), "utf8").trim();
+      // the path is / : Chrome names the window after it on Wayland, and the icon goes by that name
+      expect([c, r.code]).toEqual([c, 0]);
+      expect(line).toContain(`--app=http://127.0.0.1:${port}/?t=${token}&open=${m.key} `);
+      expect(r.log.join("\n").split("\n").filter((l) => l.startsWith("curl")).join()).not.toContain(token);
+    }
+  });
+
+  test("it is open: it turns to the review, comes to the front where that is possible, and no other opens", async () => {
+    for (const c of ["start", "open", "list"]) {
+      const m = machine();
+      writeFileSync(m.f.says, "shown");
+      const r = await m.run([c], WINDOW);
+      await Bun.sleep(200);
+      const log = readFileSync(m.f.log, "utf8");
+      expect([c, r.code, log.includes("google-chrome ")]).toEqual([c, 0, false]);
+      expect(log).toContain("wmctrl -i -a 0x03\n"); // not the window of one review, nor another program's
+      expect(r.out).toContain("the geam window");
+    }
+  });
+
+  test("the list cannot show the review (its image is older): a window of its own", async () => {
+    for (const says of ["gone", "", "<html>"]) {
+      const m = machine();
+      writeFileSync(m.f.says, says);
+      await m.run(["open"], WINDOW);
+      for (let i = 0; i < 100 && !readFileSync(m.f.log, "utf8").includes("google-chrome "); i++) await Bun.sleep(20);
+      expect(readFileSync(m.f.log, "utf8")).toContain(`--app=${own} `);
+    }
+  });
+
+  test("GEAM_WINDOWS=each keeps a window for each review; any other value is refused", async () => {
+    const m = machine();
+    writeFileSync(m.f.says, "shown");
+    await m.run(["open"], { ...WINDOW, GEAM_WINDOWS: "each" });
+    for (let i = 0; i < 100 && !readFileSync(m.f.log, "utf8").includes("google-chrome "); i++) await Bun.sleep(20);
+    const log = readFileSync(m.f.log, "utf8");
+    expect(log).toContain(`--app=${own} `);
+    expect(log).not.toContain("/open");
+    const bad = await m.run(["open"], { ...WINDOW, GEAM_WINDOWS: "two" });
+    expect(bad.err).toContain("GEAM_WINDOWS");
+  });
+
+  test("GEAM_NO_WINDOW leaves an open window alone too", async () => {
+    const m = machine();
+    writeFileSync(m.f.says, "shown");
+    expect((await m.run(["open"])).log.join()).not.toContain("/open");
+  });
+
+  test("a list server started anew is told that a window was open, so it waits for it", async () => {
+    const m = machine();
+    const first = await m.run(["list"]);
+    expect(first.starts[0]).not.toContain("GEAM_WINDOW_OPEN");
+    expect(first.log.join()).not.toContain("/windows"); // the port may be another program's: no token for it
+    writeFileSync(m.f.up, "true sha256:old 127.0.0.1:47901\n");
+    expect((await m.run(["list"])).starts[0]).toContain("-e GEAM_WINDOW_OPEN=1");
   });
 });

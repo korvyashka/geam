@@ -27,7 +27,7 @@ test.describe("at the phones' address", () => {
   });
 });
 
-test("to a review whose server is another version of geam: that version's page is loaded, once, and Back works", async ({ page, request }) => {
+test("to a review whose server is another version of geam, and back: the page is the list server's, and never loads again", async ({ page, request }) => {
   const ctl = `http://127.0.0.1:${base + 2}`;
   await clean(request);
   try {
@@ -37,21 +37,17 @@ test("to a review whose server is another version of geam: that version's page i
     await expect(page.locator("#conn")).toHaveText("live");
     await page.locator("#files .file", { hasText: "util.py" }).click();
     await expect(page.locator("#filename")).toHaveText("pkg/util.py");
-    await page.goBack();
     let loads = 0;
     page.on("load", () => loads++);
+    await page.goBack();
     await page.locator(`#home a[href="/r/${B.key}/"]`).click();
-    await expect.poll(() => loads).toBe(1);
     await expect(page.locator("#conn")).toHaveText("live");
     await expect(page.locator("#files .file")).toHaveCount(3);
-    await page.waitForTimeout(1500);
-    expect(loads).toBe(1);
     await page.goBack();
-    await expect(page.locator("a[href^='/r/']")).toHaveCount(2);
-    // the first one is loaded again too, at the file it was left at
-    await page.locator(`a[href="/r/${A.key}/"]`).click();
-    await expect.poll(() => loads).toBeGreaterThan(1);
+    await page.locator(`#home a[href="/r/${A.key}/"]`).click();
     await expect(page.locator("#filename")).toHaveText("pkg/util.py");
+    await page.waitForTimeout(1500);
+    expect(loads).toBe(0);
   } finally {
     await clean(request);
   }

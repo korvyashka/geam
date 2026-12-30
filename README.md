@@ -75,9 +75,11 @@ Under Claude's answer, the files it changed while answering, as a short diff. Cl
 
 ![Claude's answer with its "Changed 1 file" box unfolded: a short diff](docs/media/thread-fix.gif)
 
-Several reviews open? **Reviews** in the top bar (or <kbd>r</kbd>) lists them, with their branch and open comments;
-the ones where Claude answered stand out. Click one and the window switches to it. `geam list` opens the same list as
-a page of its own.
+Several reviews open? One window shows them all: they stand in a row above the files, and the ones where Claude
+answered are marked. Click one and the window switches to it; what you typed in the other stays. A new review shows
+up in the window that is open, and one that ends leaves the row. **Reviews** in the top bar (or <kbd>r</kbd>) lists them
+with their open comments, and `geam list` shows the list as a page. Prefer a window for each review? Set
+`GEAM_WINDOWS=each` ([Configuration](#configuration)).
 
 Go-to-definition, hover and references work for Python (basedpyright). Other languages get the diff,
 search and comments.
@@ -167,6 +169,7 @@ win.
 | `GEAM_LISTEN` | the address `geam phone` listens on ([On your phone](#on-your-phone)) |
 | `GEAM_PHONE_PORT` | its port, 47900 when not set |
 | `GEAM_STATE` | the folder geam keeps its state in: the reviews' threads, the paired phones, the window's browser profile. `$XDG_STATE_HOME/geam` when not set, which is usually `~/.local/state/geam` |
+| `GEAM_WINDOWS` | `one`: a single window shows every review (also when not set). `each`: every review gets a window of its own |
 
 `GEAM_STATE=~/geam-state` is that folder itself, with nothing added to it. Give the full path (it may start with `~`
 or `$HOME`) of a folder only geam uses: `geam uninstall` offers to delete it. Environments that name the same folder
@@ -199,8 +202,8 @@ Claude runs these for you. You can too.
 | Command | Does |
 |---|---|
 | `geam start [BASE]` | review the current branch (base: the PR's base, else the main line) |
-| `geam open` / `geam url` | reopen the window (no review here: the list) / print its address |
-| `geam list` | the open reviews, in a window of their own |
+| `geam open` / `geam url` | show the review in the window again (no review here: the list) / print the review's own address |
+| `geam list` | the list of open reviews, in the window |
 | `geam reply T3 "text"` | answer thread T3 |
 | `geam phone` / `geam phone --off` | the open reviews on your phone, at the address you set / stop that |
 | `geam status` | list running reviews |
@@ -214,12 +217,14 @@ Claude runs these for you. You can too.
   pass its socket: `geam stop`, then "review my branch" in Claude.
 - **No window opens.** geam looks for google-chrome, chromium, chromium-browser, microsoft-edge and
   brave-browser. Set `GEAM_BROWSER=<command>`, or open the address from `geam url`.
+- **A new review shows in the open window, but the window stays behind the others.** Most desktops let no program
+  raise a window. On X11, install `wmctrl` and geam uses it.
 - **The dock shows a blurry or a plain browser icon.** geam installs its icon when it opens a window; a
   desktop may notice only at the next one. Close the window and run `geam open`. On Wayland this is set up for
   Chrome and Chromium only.
 - **There is no Reviews button, or its list does not answer.** Run `geam list`: it starts the list's server again (it
-  ends with a reboot). A review that was open before you upgraded geam gets the button after `geam stop` and
-  `geam start`.
+  ends with a reboot). A review that was open before you upgraded geam may open in a window of its own until `geam stop`
+  and `geam start`.
 - **Ctrl+click does nothing.** Definitions need the project's virtualenv. geam finds `.venv` and poetry
   environments; set `GEAM_VENV=<path>` for another one.
 - **`permission denied` from Docker.** Your user needs to run `docker` without sudo (the `docker` group).

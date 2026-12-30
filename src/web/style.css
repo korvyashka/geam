@@ -85,7 +85,18 @@ body.claude-answering #mascot .walk { display: block; }
 .phone.no-net #filebar { height: var(--bar); padding-top: 0; }
 .no-net .geam-thread .reply .actions::before { content: var(--net); flex: 1 0 100%; color: var(--del); font-size: 12px; }
 .no-net #session { opacity: .4; }
-/* the list of open reviews as a page, on a phone: as the list server draws it (reviews.ts), in the page's colours */
+/* this machine's window: the open reviews in a row (server/row.ts, reviewTab); the colours are the menu's */
+#tabs { display: none; }
+.tabs:not(.phone) { --tabs: 34px; }
+.tabs:not(.phone) #tabs { display: flex; align-items: stretch; gap: 2px; height: var(--tabs); padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; font-size: 12px; }
+#tabs a { flex: 0 1 auto; min-width: 90px; max-width: 340px; display: flex; align-items: center; gap: 6px; padding: 0 12px; color: var(--muted); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
+#tabs a:hover, #tabs a:focus-visible { background: var(--hover); color: var(--text); outline: none; }
+#tabs b { font-weight: 600; }
+#tabs .on { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11px; }
+#tabs .waiting { color: var(--text); }
+#tabs .here { color: var(--text); background: var(--surface); border-bottom-color: var(--accent); }
+#tabs .answered { background: var(--claude); color: var(--bg); border-radius: 999px; padding: 1px 7px; font-weight: 700; font-size: 11px; }
+/* the list of open reviews as a page, on a phone and in that window: as the list server draws it (reviews.ts), in the page's colours */
 #home { position: fixed; inset: var(--net-height, 0) 0 0; z-index: 96; overflow: auto; background: var(--bg); font-size: 17px; line-height: 1.4; padding: 1rem max(1rem, calc(50vw - 20rem)); }
 #home h1 { font-size: 1.3rem; }
 #home ul { list-style: none; margin: 0; padding: 0; }
@@ -96,7 +107,7 @@ body.claude-answering #mascot .walk { display: block; }
 #home .answered { background: var(--claude); color: var(--bg); border-radius: 1rem; padding: .1rem .6rem; font-size: .85em; font-weight: 600; }
 
 /* ---------- side: files and search ---------- */
-#main { display: flex; height: calc(100% - 48px - var(--net-height, 0px)); }
+#main { display: flex; height: calc(100% - 48px - var(--net-height, 0px) - var(--tabs, 0px)); }
 #side { width: 320px; min-width: 200px; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--panel); resize: horizontal; overflow: hidden; }
 #sidehead { display: flex; align-items: center; gap: 8px; padding: 10px; border-bottom: 1px solid var(--soft); }
 #sidehead input, #search input, #palette input {

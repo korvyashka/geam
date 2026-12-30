@@ -26,8 +26,8 @@ Every line below has a test: `test/unit/security.test.ts`, `prompt.test.ts`, `ma
 
 ## The list of open reviews
 
-One list server per state folder (the container `geam-list-<the folder's key>`) lists the open reviews: for the page's
-Reviews menu and `geam list`, published on `127.0.0.1` only, and while phone access is on, for the phones (next
+One list server per state folder (the container `geam-list-<the folder's key>`) lists the open reviews and
+shows them in geam's one window, under `/r/<key>/`: for `geam start`, `geam list` and the Reviews menu, published on `127.0.0.1` only, and while phone access is on, for the phones (next
 section). The two have a port each and share no way in: a paired phone's cookie opens nothing here, and what opens
 the list here opens nothing on the phones' address. It starts with a review and runs until a reboot or
 `geam uninstall`; with phone access on it comes back after a reboot.
@@ -36,9 +36,15 @@ the list here opens nothing on the phones' address. It starts with a review and 
   review: a browser that has one has shown that review's token. Everything else is `401`, with no data.
 - **Other pages on `127.0.0.1`** get those cookies sent along too, so an `Origin` that is not the list's own is refused
   (403). One exception: the list's data may be read by the page of a review that is running, checked by its port.
-- **What it says**: each review's repo, folder, branch and number of open comments. No token is in it: a click goes
-  through the list server (`/go/<key>`), which sends the browser on to that review's address. A page may ask only
-  this one port besides its own server (`connect-src`).
+- **What it says**: each review's repo, folder, branch and number of open comments. No token is in it.
+- **A review in the window**: the page is the list server's own. It passes the page's requests on to the review's server
+  and adds the review's token there, so that token never reaches the window. Only the page's own routes pass, not
+  `/internal`. The window is opened with the list's token, which a redirect takes out of the address at once.
+- **Turning the window**: `/open` (`geam start`) and `/windows` take the list's token in a header, never a cookie, so no
+  page can turn it. geam hands that token to `curl` on stdin, and asks only a list server that runs.
+- **A review at its own address** (`GEAM_WINDOWS=each`): a click in its menu goes through the list server (`/go/<key>`),
+  which sends the browser on to the other review's address. A page may ask only this one port besides its own server
+  (`connect-src`).
 - It reaches the reviews over a docker network, named as it is, that holds only them, and has geam's state folder,
   tokens included, mounted read-only (but for the phones' own part, while phone access is on). It answers to
   `127.0.0.1` and `localhost` alone, and sends a review's token only to what proves that it has it.

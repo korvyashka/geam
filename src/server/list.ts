@@ -6,6 +6,6 @@ import { startHub } from "./hub";
 
 // on the docker network it shares with the reviews' containers
 const both = { host: "0.0.0.0", reviews: "/reviews", at: (key: string) => `geam-${key}:7777` };
-startDesk({ ...both, port: 7777 });
+startDesk({ ...both, port: 7777, windowOpen: Boolean(process.env.GEAM_WINDOW_OPEN) });
 startHub({ ...both, port: 7778, stateDir: "/state" });
 console.log("geam: the list of open reviews on :7777, the phone's on :7778");

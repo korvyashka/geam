@@ -70,7 +70,7 @@ test("the home page lists both and a click opens one; without a token there is n
   await page.screenshot({ path: "/results/desk-home.png" });
   await page.goto(list); // the cookie is enough now
   await page.locator("li a", { hasText: "repo2" }).click();
-  await expect(page).toHaveURL(`${two}/?t=e2e-two`);
+  await expect(page).toHaveURL(`${list}/r/bbbbbbbbbbbb/`);
   await expect(page.locator("#files .file")).toHaveCount(3);
 });
 
