@@ -155,6 +155,53 @@ describe("bin/geam hook prompt|stop", async () => {
     expect(dockerCalls()).toContain(`exec geam-${REVIEW} bun run /app/src/cli.ts reply T2 a follow-up answer`);
   });
 
+  describe("geam reply when the review it is for was stopped (closed in the window, or geam stop)", () => {
+    const repo = join(tmp, "stopped-repo");
+    mkdirSync(repo, { recursive: true });
+    Bun.spawnSync(["git", "init", "-q", repo]);
+    const key = new Bun.CryptoHasher("sha1").update(realpathSync(repo)).digest("hex").slice(0, 12);
+    beforeEach(() => {
+      mkdirSync(join(stateRoot, key), { recursive: true });
+      writeFileSync(join(stateRoot, key, "token"), "tok");
+      writeFileSync(join(stateRoot, key, "repo"), `${realpathSync(repo)}\n`);
+      mkdirSync(join(stateRoot, "sessions"), { recursive: true });
+    });
+    const posted = () => dockerCalls().filter((c) => c.includes("cli.ts reply"));
+
+    test("it says so, from the repo and from any other folder", async () => {
+      writeFileSync(join(stateRoot, "last-review"), `${key}\n`);
+      for (const cwd of [repo, tmp]) {
+        const r = await geam(["reply", "T1", "x"], "", env, cwd);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(`the review of ${realpathSync(repo)} was stopped`);
+        expect(r.err).toContain("geam start");
+      }
+    });
+
+    test("the answer never lands in another review that still runs", async () => {
+      writeFileSync(running, `geam-${REVIEW}\n`);
+      writeFileSync(join(stateRoot, "last-review"), `${REVIEW}\n`); // another session got a question since
+      writeFileSync(session("s-closed"), `${key} T1\n`);
+      for (const cwd of [repo, tmp]) {
+        const r = await geam(["reply", "T1", "x"], "", { ...env, CLAUDE_CODE_SESSION_ID: "s-closed" }, cwd);
+        expect([r.code, r.err]).toEqual([1, expect.stringContaining("was stopped")]);
+      }
+      // the session owes nothing (answered before): its own folder's review is the one that was stopped
+      expect((await geam(["reply", "T1", "x"], "", { ...env, CLAUDE_CODE_SESSION_ID: "s-free" }, repo)).err).toContain("was stopped");
+      expect(posted()).toEqual([]);
+    });
+
+    test("a session in that folder still answers the question it got from a review that runs", async () => {
+      writeFileSync(running, `geam-${REVIEW}\n`);
+      writeFileSync(join(stateRoot, "last-review"), `${key}\n`);
+      writeFileSync(session("s-both"), `${key} T1\n${REVIEW} T2\n`);
+      const r = await geam(["reply", "T2", "x"], "", { ...env, CLAUDE_CODE_SESSION_ID: "s-both" }, repo);
+      expect(r).toMatchObject({ code: 0, err: "" });
+      expect(posted()).toHaveLength(1);
+      expect(posted()[0]).toContain(`geam-${REVIEW} `);
+    });
+  });
+
   test("geam reply with no review anywhere says so", async () => {
     rmSync(join(stateRoot, "last-review"), { force: true });
     const r = await geam(["reply", "T2", "x"], "", env, tmp);

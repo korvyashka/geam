@@ -92,7 +92,7 @@ export function startHub(o: HubOptions) {
       if (p === "/pair") return secured(html('<p id="say">Pairing this phone…</p><script src="/pair.js"></script>'));
       if (!known) return secured(html("<p>This browser is not paired. Run <code>geam phone --pair</code> and open the link it prints here.</p>", 401));
 
-      if (p === "/") return remember(listPage(await list(), (key) => `/r/${key}/`, "/list.js"), secret);
+      if (p === "/") return remember(listPage(await list(), (key) => `/r/${key}/`, false, "/list.js"), secret);
       if (p === "/list.js") return secured(new Response(LIST_JS, { headers: { "content-type": "text/javascript; charset=utf-8" } }));
       if (p === "/reviews.json") return secured(Response.json({ reviews: await list() }, { headers: { "cache-control": "no-store" } }));
       return pass.answer(req, srv, url, origin);

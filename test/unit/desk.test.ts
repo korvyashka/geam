@@ -272,6 +272,116 @@ describe("the list server", async () => {
       }
     }, 25_000);
   });
+
+  describe("closing a review from the window", () => {
+    /** A review that can be closed; `stopped` once its server was told to end, as its container would. */
+    const closable = async (key: string) => {
+      const dir = join(root, key);
+      mkdirSync(dir);
+      const token = `token-of-${key}`;
+      const s = { stopped: 0 };
+      const srv = await startServer({ repo: makeFixture(), port: 0, token, stateDir: dir, onStop: () => (s.stopped++, srv.stop()) });
+      writeFileSync(join(dir, "token"), token);
+      writeFileSync(join(dir, "port"), `${srv.port}\n`);
+      const call = (path: string, body: unknown, headers: Record<string, string> = { "x-geam-token": token }) =>
+        fetch(`http://127.0.0.1:${srv.port}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+      return { key, s, srv, call, comment: (send = false) => call("/api/threads", { path: "pkg/main.py", line: 1, text: "x", send }).then((r) => r.json()), end: () => (srv.stop(), rmSync(dir, { recursive: true })) };
+    };
+    const stop = async (body: unknown, headers: Record<string, string> = { ...mine, origin: url }) => {
+      const r = await fetch(`${url}/stop`, { method: "POST", headers, body: JSON.stringify(body) });
+      return [r.status, await r.text()] as const;
+    };
+
+    test("one with nothing open ends at once and leaves the list; its threads stay on the disk", async () => {
+      const c = await closable("111111111111");
+      try {
+        const t = await c.comment();
+        await c.call(`/api/threads/${t.id}/status`, { status: "resolved" });
+        await c.call("/api/finish", {}); // no session: not sent
+        const [status, said] = await stop({ key: c.key });
+        expect([status, said, c.s.stopped]).toEqual([409, expect.stringContaining("1 comment not sent"), 0]); // resolved, but Claude never got it
+        expect(await stop({ key: c.key, sure: true })).toEqual([200, "stopped"]);
+        expect(c.s.stopped).toBe(1);
+        expect(await (await ask("/", mine)).text()).not.toContain(c.key);
+        expect(readFileSync(join(root, c.key, "threads.json"), "utf8")).toContain('"T1"');
+        expect((await stop({ key: c.key }))[0]).toBe(404); // it is gone already
+      } finally {
+        c.end();
+      }
+      const quiet = await closable("222222222222");
+      try {
+        expect(await stop({ key: quiet.key })).toEqual([200, "stopped"]);
+        expect(quiet.s.stopped).toBe(1);
+      } finally {
+        quiet.end();
+      }
+    });
+
+    test("open threads, comments not sent and text typed in the window are asked about first", async () => {
+      const c = await closable("333333333333");
+      try {
+        const typed = await stop({ key: c.key, typed: 1 });
+        expect(typed).toEqual([409, expect.stringMatching(/^Close the review of repo \(feature\)\?[^]*1 text typed/)]);
+        await c.comment();
+        await c.comment();
+        const [status, said] = await stop({ key: c.key, typed: 0 });
+        expect(status).toBe(409);
+        expect(said).toContain("2 open threads");
+        expect(said).toContain("2 comments not sent");
+        expect(said).not.toContain("typed");
+        expect(said).toContain("geam start");
+        expect(c.s.stopped).toBe(0);
+      } finally {
+        c.end();
+      }
+    });
+
+    test("only the window's own page may: no other page, no GET, nobody without a cookie; a review ends for its token alone", async () => {
+      const c = await closable("444444444444");
+      try {
+        for (const h of [{ ...mine, origin: `http://127.0.0.1:${c.srv.port}` }, { ...mine, origin: "null" }, mine]) expect((await stop({ key: c.key, sure: true }, h as Record<string, string>))[0]).toBe(403);
+        expect((await stop({ key: c.key, sure: true }, { origin: url }))[0]).toBe(401);
+        expect((await ask("/stop", { ...mine, origin: url })).status).toBe(404);
+        for (const key of ["list", "../list", "", null, 7]) expect((await stop({ key, sure: true }))[0]).toBe(404);
+        expect((await ask(`/r/${c.key}/internal/stop`, mine)).status).toBe(404);
+        expect((await c.call("/internal/stop", {}, {})).status).toBe(401);
+        expect((await fetch(`http://127.0.0.1:${c.srv.port}/internal/stop`, { headers: { "x-geam-token": `token-of-${c.key}` } })).status).toBe(404);
+        expect(c.s.stopped).toBe(0);
+      } finally {
+        c.end();
+      }
+    });
+
+    test("a review on a geam from before this cannot be closed here: it says how", async () => {
+      // startServer without onStop answers as such a one: it does not know the request
+      const [status, said] = await stop({ key: two.key, sure: true });
+      expect(status).toBe(502);
+      expect(said).toContain("geam stop");
+      expect((await ask(`/r/${two.key}/`, mine)).status).toBe(200);
+    });
+
+    test("the name given with --name is in the list and in the question, as plain short text", async () => {
+      const c = await closable("555555555555");
+      const label = async () => (await (await ask("/reviews.json", mine)).json()).reviews.find((r: any) => r.key === c.key).label;
+      try {
+        expect(await label()).toBeUndefined();
+        writeFileSync(join(root, c.key, "name"), "Fix\tlogin  flow\n");
+        expect(await label()).toBe("Fix login flow");
+        expect((await stop({ key: c.key, typed: 1 }))[1]).toContain("Close the review of Fix login flow (feature)?");
+        writeFileSync(join(root, c.key, "name"), "x".repeat(500));
+        expect((await label()).length).toBe(60);
+        writeFileSync(join(root, c.key, "name"), " \n");
+        expect(await label()).toBeUndefined();
+      } finally {
+        c.end();
+      }
+    });
+
+    test("the list as a page has an × in each row", async () => {
+      const html = await (await ask("/", mine)).text();
+      expect([...html.matchAll(/data-close="(\w+)"/g)].map((m) => m[1])).toEqual([one.key, two.key]);
+    });
+  });
 });
 
 /** One fake machine: a stub docker that remembers whether the list server runs, and one running review. */
@@ -462,5 +572,41 @@ describe("one window for all reviews", () => {
     expect(first.log.join()).not.toContain("/windows"); // the port may be another program's: no token for it
     writeFileSync(m.f.up, "true sha256:old 127.0.0.1:47901\n");
     expect((await m.run(["list"])).starts[0]).toContain("-e GEAM_WINDOW_OPEN=1");
+  });
+});
+
+describe("geam start --name", () => {
+  const nameOf = (m: ReturnType<typeof machine>) => (existsSync(join(m.root, m.key, "name")) ? readFileSync(join(m.root, m.key, "name"), "utf8") : null);
+
+  test("is kept with the review over geam stop and start, until a new one is given; the base still counts", async () => {
+    const m = machine();
+    writeFileSync(m.f.closed, "");
+    const first = await m.run(["start", "--name", "  Fix\nlogin  flow ", "origin/dev"]);
+    expect([first.code, nameOf(m)]).toEqual([0, "Fix login flow\n"]);
+    expect(first.log.find((l) => l.includes("GEAM_BASE="))).toContain("GEAM_BASE=origin/dev ");
+    rmSync(m.f.closed);
+    expect((await m.run(["stop"])).code).toBe(0);
+    writeFileSync(m.f.closed, "");
+    await m.run(["start"]);
+    expect(nameOf(m)).toBe("Fix login flow\n");
+    await m.run(["start", "origin/dev", "--name=Coupons"]);
+    expect(nameOf(m)).toBe("Coupons\n");
+  });
+
+  test("names a review that runs already, with geam open too; an empty one takes it back", async () => {
+    const m = machine();
+    for (const [args, name] of [[["start", "--name", "One"], "One\n"], [["open", "--name", "Two"], "Two\n"], [["open"], "Two\n"], [["open", "--name", ""], null]] as const) {
+      const r = await m.run([...args]);
+      expect([args, r.code, nameOf(m)]).toEqual([args, 0, name]);
+    }
+  });
+
+  test("without its value, or an option that is none: said, and nothing starts", async () => {
+    for (const args of [["start", "--name"], ["open", "--name"], ["start", "--nmae", "x"], ["open", "x"]]) {
+      const m = machine();
+      const r = await m.run(args);
+      expect([args, r.code, nameOf(m), r.log.some((l) => l.startsWith("docker run"))]).toEqual([args, 1, null, false]);
+      expect(r.err).toContain("usage: geam ");
+    }
   });
 });

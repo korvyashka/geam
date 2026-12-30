@@ -2,6 +2,7 @@
 # geam: code review in one window. Everything runs in Docker; this script only drives `docker`.
 #
 #   geam start [BASE]     start a review of the current repo (or worktree) and show it in the geam window
+#   geam start --name NAME [BASE]  the same, called NAME in the window's tabs and lists (geam open --name NAME: from now on)
 #   geam start --in-herdr [BASE]   the same, shown in a herdr pane beside this one (terminal-browser)
 #   geam reply ID [TEXT]  answer a question in thread ID (text from stdin when omitted); from any folder
 #   geam hook prompt|tool|stop  the Claude Code hooks (hooks/hooks.json): hook JSON on stdin
@@ -576,8 +577,25 @@ cmd_phone() {
   echo "geam: it shows the open reviews. End it with geam phone --off"
 }
 
+# The name a review has in the window and the lists instead of its folder's: one short line, kept in its state folder $1.
+# An empty one takes it back.
+set_name() {
+  local n
+  n=$(printf '%s' "$2" | tr -s '[:space:][:cntrl:]' ' ')
+  n=${n# }
+  n=${n% }
+  if [ -n "$n" ]; then printf '%s\n' "$n" > "$1/name"; else rm -f "$1/name"; fi
+}
+
 cmd_open() {
-  local repo name="" failed=""
+  local repo name="" failed="" label="" named="" usage="usage: geam open [--name NAME]"
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --name) [ $# -ge 2 ] || die "$usage"; label=$2 named=1; shift 2 ;;
+      --name=*) label=${1#--name=} named=1; shift ;;
+      *) die "$usage" ;;
+    esac
+  done
   repo=$(git rev-parse --show-toplevel 2>/dev/null) && name=$(container_for "$repo")
   if [ -z "$name" ] || ! docker ps -q --filter "name=^${name}$" | grep -q .; then
     echo "geam: no review running here (geam start)"
@@ -586,6 +604,7 @@ cmd_open() {
     [ -z "$failed" ] || [ -f "$PHONE_DIR/origin" ]
     return
   fi
+  [ -z "$named" ] || set_name "$STATE_ROOT/${name#geam-}" "$label"
   list_server || true
   show_window "${name#geam-}" "$(url_of "$name" "$STATE_ROOT/${name#geam-}")" || failed=1
   phone_show || true
@@ -594,9 +613,16 @@ cmd_open() {
 }
 
 cmd_start() {
-  local in_herdr=""
-  [ "${1:-}" = "--in-herdr" ] && { in_herdr=1; shift; }
-  local base=${1:-}
+  local in_herdr="" base="" label="" named="" usage="usage: geam start [--name NAME] [--in-herdr] [BASE]"
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --in-herdr) in_herdr=1; shift ;;
+      --name) [ $# -ge 2 ] || die "$usage"; label=$2 named=1; shift 2 ;;
+      --name=*) label=${1#--name=} named=1; shift ;;
+      -*) die "$usage" ;;
+      *) base=$1; shift ;;
+    esac
+  done
   local repo main common name dir venv token
   repo=$(repo_root)
   [ -n "$base" ] || base=$(pr_base "$repo")
@@ -605,6 +631,7 @@ cmd_start() {
   name=$(container_for "$repo")
   dir="$STATE_ROOT/$(key_for "$repo")"
   mkdir -p "$dir"
+  [ -z "$named" ] || set_name "$dir" "$label"
 
   if docker ps -q --filter "name=^${name}$" | grep -q .; then
     echo "geam: review already running for $repo"
@@ -686,26 +713,48 @@ running_name() {
   echo "$name"
 }
 
-# Where `geam reply` goes: the review running for this folder's repo, else the review the last question
-# came from (noted by the UserPromptSubmit hook), so it works from any folder.
+is_running() { [[ $1 =~ ^[0-9a-z-]+$ ]] && docker ps -q --filter "name=^geam-$1$" < /dev/null | grep -q .; }
+
+# Where the answer to thread $1 goes: the review running for this folder's repo; else one that this session owes that
+# answer (noted by the UserPromptSubmit hook), so it works from any folder; else the review the last question came from.
+# A review that was stopped, in the window or with geam stop, is said to be: the answer must not land in another one,
+# whose threads have the same ids.
 reply_name() {
-  local repo="" name last
+  local repo="" key="" review ids last owed="" f
   if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
-    name=$(container_for "$repo")
-    docker ps -q --filter "name=^${name}$" | grep -q . && { echo "$name"; return; }
+    key=$(key_for "$repo")
+    is_running "$key" && { echo "geam-$key"; return; }
+    [ -s "$STATE_ROOT/$key/token" ] || key=""
+  fi
+  f=$STATE_ROOT/sessions/${CLAUDE_CODE_SESSION_ID:-}
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    if [ -f "$f" ]; then
+      while read -r review ids; do
+        [[ " $ids " == *" $1 "* ]] || continue
+        is_running "$review" && { echo "geam-$review"; return; }
+        owed=$review
+      done < "$f"
+    fi
+    owed=${owed:-$key}
+    [ -z "$owed" ] || was_stopped "$owed"
   fi
   last=$(cat "$STATE_ROOT/last-review" 2>/dev/null || true)
-  if [[ $last =~ ^[0-9a-z-]+$ ]] && docker ps -q --filter "name=^geam-${last}$" | grep -q .; then
-    echo "geam-$last"
-    return
-  fi
+  is_running "$last" && { echo "geam-$last"; return; }
+  [ -z "$key" ] || was_stopped "$key"
+  [[ ! $last =~ ^[0-9a-f]{12}$ ]] || [ ! -d "$STATE_ROOT/$last" ] || was_stopped "$last"
   die "no review running for ${repo:-this folder} (geam start), nor one a question came from"
+}
+
+was_stopped() {
+  local of
+  of=$(cat "$STATE_ROOT/$1/repo" 2>/dev/null) || of="this thread"
+  die "the review of $of was stopped, so the answer was not added. Its threads are kept: geam start there opens it again"
 }
 
 cmd_reply() {
   [ $# -ge 1 ] || die "usage: geam reply <id> [text]"
   local name
-  name=$(reply_name)
+  name=$(reply_name "$1")
   if [ $# -ge 2 ]; then docker exec "$name" bun run /app/src/cli.ts reply "$@"
   else docker exec -i "$name" bun run /app/src/cli.ts reply "$1"; fi
 }
@@ -877,7 +926,7 @@ case "${1:-}" in
   # a hook never fails Claude's turn: whatever goes wrong, exit 0 (exit 2 would block it)
   hook) shift; cmd_hook "$@" || true; exit 0 ;;
   url) name=$(running_name); url_of "$name" "$STATE_ROOT/$(key_for "$(repo_root)")" ;;
-  open) cmd_open ;;
+  open) shift; cmd_open "$@" ;;
   list) cmd_list ;;
   stop) name=$(running_name); docker stop "$name-tb" >/dev/null 2>&1 || true; docker stop "$name" >/dev/null && echo "geam: stopped (threads kept)" ;;
   phone) shift; cmd_phone "$@" ;;

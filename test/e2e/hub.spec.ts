@@ -1,6 +1,7 @@
 // One window for all reviews on this machine (src/server/desk.ts): `geam start` turns the open window to its review,
 // the reviews that are open stand in a row above the files, and one that ends leaves it.
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { A, B, box, clean, code, comment, NO_NET, reply } from "./offline";
 
 const base = Number(new URL(process.env.BASE_URL!).port);
@@ -21,9 +22,9 @@ async function openHub(page: Page, r: typeof A) {
   await page.evaluate(() => ((window as any).samePage = true));
 }
 
-// a test that failed may have left the second review stopped
+// a test may have left a review stopped
 const tidy = async ({ request }: { request: APIRequestContext }) => {
-  await request.get(`${B.at}/vs/loader.js`).catch(() => request.get(`${ctl}/restart?downMs=0`));
+  await request.get(`${ctl}/up`);
   await clean(request);
 };
 test.beforeEach(tidy);
@@ -158,4 +159,148 @@ test("a narrow window: the row is left out, the drawer's Reviews has them", asyn
   await page.locator("#files-btn").click();
   await page.locator("#reviews-btn").click();
   await expect(page.locator("#reviews li")).toHaveCount(2);
+});
+
+const runs = (request: APIRequestContext, r: typeof A) => request.get(`${r.at}/vs/loader.js`).then(() => true, () => false);
+const x = (page: Page, r: typeof A) => page.locator(`#tabs [data-close="${r.key}"]`);
+/** What the page asks, each time answered by `yes`. */
+const asked = (page: Page, yes: boolean) => {
+  const said: string[] = [];
+  page.on("dialog", (d) => (said.push(d.message()), void (yes ? d.accept() : d.dismiss())));
+  return said;
+};
+
+test("× on a tab ends that review and asks nothing when nothing is open; the window turns to the next, then to an empty list", async ({ page, request }) => {
+  const said = asked(page, true);
+  await openHub(page, A);
+  await page.locator("#files .file", { hasText: "util.py" }).click();
+  await page.screenshot({ path: "/results/hub-close.png" });
+  await x(page, A).click();
+  await expect(page).toHaveURL(`${hub}/r/${B.key}/`);
+  await expect(page.locator("#conn")).toHaveText("live");
+  await expect.poll(() => page.evaluate(() => (window as any).geam.state.repo)).toBe("/work/repo2");
+  expect(await runs(request, A)).toBe(false);
+  expect(await runs(request, B)).toBe(true);
+  // the row stays with one review, so that one can be closed too
+  await expect(page.locator("#tabs a")).toHaveCount(1);
+  await expect(page.locator("#tabs")).toBeVisible();
+  await x(page, B).click();
+  await expect(page.locator("#home")).toBeVisible();
+  await expect(page.locator("#home")).toContainText("No review is open");
+  await expect(page).toHaveURL(`${hub}/`);
+  expect(await runs(request, B)).toBe(false);
+  // it stays so: no banner about a review that does not answer, no error
+  await page.waitForTimeout(6000);
+  await expect(page.locator("#net")).toBeHidden();
+  await expect(page.locator(".toast.bad")).toHaveCount(0);
+  await page.screenshot({ path: "/results/hub-none.png" });
+  expect(said).toEqual([]);
+  expect(await samePage(page)).toBe(true);
+  // the same review again: it opens in this window, live
+  await request.get(`${ctl}/up`);
+  expect(await geam(request, B.key)).toBe("shown");
+  await expect(page.locator("#home")).toBeHidden();
+  await expect(page.locator("#files .file")).toHaveCount(3);
+  await expect(page.locator("#conn")).toHaveText("live");
+});
+
+test("open threads and typed text are asked about: no keeps the review, yes closes it and keeps them", async ({ page, request }) => {
+  const id = await comment(request, A, "pkg/util.py", 2, "why hello?");
+  let yes = false;
+  const said: string[] = [];
+  page.on("dialog", (d) => (said.push(d.message()), void (yes ? d.accept() : d.dismiss())));
+  await openHub(page, A);
+  await page.locator("#files .file", { hasText: "util.py" }).click();
+  await box(page, id).locator(".reply textarea").fill("half a thought");
+  await x(page, A).click();
+  await expect.poll(() => said.length).toBe(1);
+  expect(said[0]).toContain("1 open thread,");
+  expect(said[0]).toContain("1 text typed");
+  await page.waitForTimeout(300);
+  await expect(page).toHaveURL(`${hub}/r/${A.key}/`);
+  expect(await runs(request, A)).toBe(true);
+  yes = true;
+  await x(page, A).click();
+  await expect(page).toHaveURL(`${hub}/r/${B.key}/`);
+  expect(await runs(request, A)).toBe(false);
+  await request.get(`${ctl}/up`);
+  expect(await geam(request, A.key)).toBe("shown");
+  await expect(box(page, id).locator(".reply textarea")).toHaveValue("half a thought");
+});
+
+test("a middle click closes a tab; the review shown stays, and no window opens", async ({ page, context, request }) => {
+  await openHub(page, A);
+  await expect(tab(page, B)).toBeVisible();
+  await tab(page, B).click({ button: "middle" });
+  await expect(page.locator("#tabs a")).toHaveCount(1);
+  expect(await runs(request, B)).toBe(false);
+  await expect(page).toHaveURL(`${hub}/r/${A.key}/`);
+  await expect(page.locator("#conn")).toHaveText("live");
+  expect(context.pages()).toHaveLength(1);
+});
+
+test("the Reviews menu, the list in the window and the list as a page close a review too", async ({ page, request }) => {
+  const said = asked(page, true);
+  await openHub(page, A);
+  await page.locator("#reviews-btn").click();
+  await page.screenshot({ path: "/results/hub-close-menu.png" });
+  await page.locator(`#reviews [data-close="${B.key}"]`).click();
+  await expect(page.locator("#reviews li")).toHaveCount(1);
+  expect(await runs(request, B)).toBe(false);
+  await request.get(`${ctl}/up`);
+  expect(await geam(request, "")).toBe("shown");
+  await expect(page.locator("#home li")).toHaveCount(2);
+  await page.screenshot({ path: "/results/hub-close-list.png" });
+  await page.locator(`#home [data-close="${A.key}"]`).click(); // the review behind the list
+  await expect(page.locator("#home li")).toHaveCount(1);
+  await page.locator("#home li a").click();
+  await expect(page).toHaveURL(`${hub}/r/${B.key}/`);
+  await expect(page.locator("#conn")).toHaveText("live");
+  expect(said).toEqual([]);
+
+  await request.get(`${ctl}/up`);
+  await comment(request, A, "pkg/util.py", 2, "why hello?");
+  await page.goto(`${hub}/`);
+  await expect(page.locator("li")).toHaveCount(2);
+  await page.screenshot({ path: "/results/hub-close-page.png" });
+  await page.locator(`[data-close="${A.key}"]`).click();
+  await expect(page.locator("li")).toHaveCount(1);
+  expect(said).toEqual([expect.stringContaining("1 open thread")]);
+  await page.locator(`[data-close="${B.key}"]`).click();
+  await expect(page.locator("main")).toContainText("No review is open");
+  expect([await runs(request, A), await runs(request, B)]).toEqual([false, false]);
+});
+
+test("a tab says the folder's name, or the one given with --name; the rest is in its tooltip", async ({ page }) => {
+  const dir = readdirSync("/work").filter((d) => d.startsWith("reviews-")).sort().at(-1);
+  const name = `/work/${dir}/${B.key}/name`;
+  try {
+    await openHub(page, A);
+    await expect(tab(page, B)).toHaveText("repo2");
+    await expect(tab(page, B)).toHaveAttribute("title", "/work/repo2, on feature, 0 open");
+    writeFileSync(name, "Fix login\n");
+    await expect(tab(page, B)).toHaveText("Fix login", { timeout: 12_000 });
+    await page.locator("#reviews-btn").click();
+    await expect(page.locator("#reviews li:not(.here)")).toContainText("Fix login");
+  } finally {
+    rmSync(name, { force: true });
+  }
+});
+
+test("the header names the branch; on a detached HEAD it has no chip, nor do the lists say HEAD", async ({ page }) => {
+  const head = "/work/repo2/.git/HEAD";
+  const before = readFileSync(head, "utf8");
+  writeFileSync(head, readFileSync("/work/repo2/.git/refs/heads/feature", "utf8"));
+  try {
+    await openHub(page, B);
+    await expect(page.locator("#branch")).toBeHidden();
+    await page.locator("#reviews-btn").click();
+    await expect(page.locator("#reviews li.here")).toContainText("repo2");
+    await expect(page.locator("#reviews")).not.toContainText("HEAD");
+    await page.keyboard.press("Escape");
+    await tab(page, A).click();
+    await expect(page.locator("#branch")).toContainText("feature ←");
+  } finally {
+    writeFileSync(head, before);
+  }
 });

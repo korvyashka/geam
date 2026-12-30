@@ -3,6 +3,7 @@
 //   /r/<key>/      a review: the page, and its data from the review's own server (pass.ts)
 //   /ws            the window's own connection: it hears which reviews are open, and which one to show
 //   /open          `geam start`: show this review in the window that is open. The answer says whether one did
+//   /stop          the window's ×: end a review, as `geam stop` does; answers with a question first when it has open work
 //   /windows       how many windows are open, for a geam that is about to start this server anew
 //   /reviews.json  the list, also for the Reviews menu in the page of a review at its own address
 //   /go/<key>      on to that review's own address, for that menu
@@ -59,6 +60,26 @@ const WINDOW_JS = `const connect = () => {
 };
 document.title = "geam reviews";
 connect();
+document.addEventListener("click", async (e) => {
+  const key = e.target.closest("[data-close]")?.dataset.close;
+  if (!key) return;
+  let typed = 0;
+  try {
+    typed = Object.values(JSON.parse(localStorage.getItem("geam.drafts:" + key)) ?? {}).filter((t) => t.trim()).length;
+  } catch {}
+  const stop = (sure) => fetch("/stop", { method: "POST", body: JSON.stringify({ key, typed, sure }) });
+  try {
+    let r = await stop(false);
+    if (r.status === 409) {
+      if (!confirm(await r.text())) return;
+      r = await stop(true);
+    }
+    if (!r.ok && r.status !== 404) alert(await r.text());
+  } catch {
+    alert("geam does not answer. Run geam list to start it again.");
+  }
+  dispatchEvent(new Event("reviews"));
+});
 `;
 
 const read = (file: string) => {
@@ -134,12 +155,14 @@ function openWindows(list: () => Promise<unknown[]>, windowOpen: boolean) {
       coming = Date.now() + COMING;
       return false;
     },
+    /** The reviews changed: say so now. */
+    look,
     stop: () => clearInterval(timer),
   };
 }
 
 export function startDesk(o: DeskOptions) {
-  const { running, list, tokens } = openReviews(o.reviews, o.at);
+  const { running, list, tokens, stop } = openReviews(o.reviews, o.at);
   const portOf = (key: string) => read(join(o.reviews, key, "port"));
   const pass = passOn({ running, desk: true });
   const windows = openWindows(list, Boolean(o.windowOpen));
@@ -189,13 +212,21 @@ export function startDesk(o: DeskOptions) {
         if (key && !(KEY.test(key) && (await running(key)))) return text("gone", 404);
         return text((await windows.show(key)) ? "shown" : "none", 200);
       }
+      if (p === "/stop" && req.method === "POST") {
+        if (from !== origin) return text("forbidden", 403); // the window's own page: a browser names it with every POST
+        const ask = await req.json().catch(() => null);
+        if (!KEY.test(String(ask?.key))) return text("not found", 404);
+        const done = await stop(String(ask.key), Math.max(0, Math.trunc(Number(ask.typed) || 0)), ask.sure === true);
+        if (done.status === 200) void windows.look();
+        return text(done.text, done.status);
+      }
       if (p === "/ws") return srv.upgrade(req, { data: { kind: "window" } }) ? undefined : text("websocket expected", 400);
       if (p === "/") {
         const key = url.searchParams.get("open") ?? "";
         // by way of /: a desktop on Wayland knows the window, and its icon, by the address it was opened with (bin/geam)
         const res = KEY.test(key)
           ? new Response(null, { status: 302, headers: { location: `/r/${key}/`, "cache-control": "no-store" } })
-          : listPage(await list(), (key) => `/r/${key}/`, "/list.js", "/window.js");
+          : listPage(await list(), (key) => `/r/${key}/`, true, "/list.js", "/window.js");
         if (byAddress) res.headers.set("set-cookie", `${cookieName(own)}=${own}; HttpOnly; SameSite=Strict; Path=/`);
         return secured(res);
       }

@@ -202,12 +202,13 @@ Claude runs these for you. You can too.
 | Command | Does |
 |---|---|
 | `geam start [BASE]` | review the current branch (base: the PR's base, else the main line) |
+| `geam start --name "Fix login"` | the same, with that name in the window's tabs and lists; `geam open --name` renames it |
 | `geam open` / `geam url` | show the review in the window again (no review here: the list) / print the review's own address |
 | `geam list` | the list of open reviews, in the window |
 | `geam reply T3 "text"` | answer thread T3 |
 | `geam phone` / `geam phone --off` | the open reviews on your phone, at the address you set / stop that |
 | `geam status` | list running reviews |
-| `geam stop` | end the review (threads are kept) |
+| `geam stop` | end the review (threads are kept); so does the × on its tab in the window |
 | `geam version` | this geam's version, and the image it uses |
 | `geam pull` / `geam build` | fetch the image (installed) / build it (source checkout) |
 
