@@ -603,7 +603,7 @@ localStorage.removeItem("geam.threadFix");
 const HELP: [string, [string, string][]][] = [
   ["Reading", [["Next change", "n"], ["Previous change", "p"], ["Next file", "]"], ["Previous file", "["], ["Go to definition", "Ctrl+click"], ["Signature and docs", "~hover the name"], ["Every use of a name", "Shift+F12"], ["Back", "Alt+←"], ["Forward", "Alt+→"], ["Back / forward by mouse", "~the side buttons"]]],
   ["Finding", [["Open any file", "Ctrl+P"], ["Search the repo", "Ctrl+Shift+F"], ["Filter the file list, as fuzzily as Ctrl+P", "~the box above the files"]]],
-  ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Close a new comment", "Esc"]]],
+  ["Comments", [["Next comment", "t"], ["Previous comment", "Shift+T"], ["Walk open only / all", "~click the count in ‹ N open ›"], ["Fold / unfold a comment", "~click its header"], ["Fold / unfold all in the file", "z"], ["Comment on the selection", "c"], ["…or", "~the Comment button beside it"], ["Comment on a line", "~click its number"], ["On several lines", "~drag over the numbers"], ["Send what you typed", "Ctrl+Enter"], ["Finish review: send from its box", "Ctrl+Enter"], ["Close a new comment, or that box", "Esc"]]],
   ["View", [["Bigger text", "Ctrl+="], ["Smaller text", "Ctrl+−"], ["Mark a file read", "~Viewed, top right"], ["Open reviews: switch to another", "r"], ...(desk ? [["Close a review", "~× on its tab, or a middle click"] as [string, string]] : []), ["These controls", "?"]]],
 ];
 /** On a phone these come first. */
@@ -764,9 +764,8 @@ function wireTouchbar() {
     "thread-prev": () => stepThread(-1),
     "thread-next": () => stepThread(1),
     viewed: () => setViewed(!state.files.find((f) => f.path === state.current?.path)?.viewed),
-    finish: finishReview,
   };
-  for (const b of document.querySelectorAll<HTMLButtonElement>("#touchbar button")) b.onclick = does[b.dataset.do!];
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#touchbar button")) b.onclick = does[b.dataset.do!] ?? null; // Finish review: wireFinish
   $("#files-btn").onclick = () => showDrawer(true);
   $("#scrim").onclick = () => showDrawer(false);
   $("#search-btn").onclick = () => showSearch(true);
@@ -780,7 +779,7 @@ function fitKeyboard() {
   const vv = window.visualViewport;
   const root = document.documentElement;
   if (!vv || !phone || vv.scale > 1.05) return; // zoomed in by the reader: leave it
-  const keyboard = root.clientHeight - vv.height > 120 && (typingBox() || $("#side").contains(document.activeElement));
+  const keyboard = root.clientHeight - vv.height > 120 && (typingBox() || ["#side", "#finish-box"].some((s) => $(s).contains(document.activeElement)));
   root.classList.toggle("typing", Boolean(keyboard));
   if (keyboard) {
     root.style.setProperty("--seen", `${vv.height}px`);
@@ -1744,12 +1743,13 @@ function onSent(t: Thread) {
 }
 
 // ---------- Finish review: every comment kept back goes to Claude in one message ----------
+const FINISH_BUTTONS = '#finish, #touchbar [data-do="finish"]';
 function renderFinish() {
   renderTnav();
   renderMascot();
   const n = [...state.threads.values()].reduce((k, t) => k + t.messages.filter((m) => m.author === "you" && m.sent === false).length, 0);
-  for (const b of document.querySelectorAll<HTMLButtonElement>('#finish, #touchbar [data-do="finish"]')) {
-    b.textContent = finishing ? "Sending…" : n ? `Finish review (${n})` : "Finish review";
+  for (const b of document.querySelectorAll<HTMLButtonElement>(`${FINISH_BUTTONS}, #finish-go`)) {
+    b.textContent = finishing ? "Sending…" : b.id === "finish-go" ? "Finish" : n ? `Finish review (${n})` : "Finish review";
     b.disabled = finishing || isPaused(b);
   }
   $("#finish").title = n ? `Send the ${n} comment${n === 1 ? "" : "s"} not sent yet to Claude, in one message` : "Tell Claude the review is done";
@@ -1757,26 +1757,86 @@ function renderFinish() {
     $("#finish").dataset.paused = $("#finish").title;
     $("#finish").title = net.text();
   }
+  $("#finish-count").textContent = n ? `${n} comment${n === 1 ? "" : "s"} not sent yet go${n === 1 ? "es" : ""} with it` : "No unsent comments";
+  $<HTMLTextAreaElement>("#finish-text").readOnly = finishing;
+  placeFinish();
+}
+
+/** The box under the button: what goes with Finish review. Its text is a draft like the others, one for each review. */
+const FINISH = "finish";
+function showFinish(on: boolean) {
+  const el = $("#finish-box");
+  if (el.hidden === !on) return;
+  const ta = $<HTMLTextAreaElement>("#finish-text");
+  if (!on && el.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+  el.hidden = !on;
+  $("#finish").setAttribute("aria-expanded", String(on));
+  if (!on) return;
+  ta.value = draftTexts.get()[FINISH] ?? "";
+  renderFinish();
+  ta.focus();
+}
+/** Under the button, by its right edge; on a phone it is a row above the bottom bar (style.css). */
+function placeFinish() {
+  const el = $("#finish-box");
+  if (el.hidden || phone) return;
+  const b = $("#finish").getBoundingClientRect();
+  el.style.top = `${b.bottom + 6}px`;
+  el.style.right = `${Math.max(8, document.documentElement.clientWidth - b.right)}px`;
+}
+function wireFinish() {
+  const el = $("#finish-box");
+  keepText($<HTMLTextAreaElement>("#finish-text"), FINISH);
+  for (const b of document.querySelectorAll<HTMLButtonElement>(FINISH_BUTTONS)) b.onclick = () => showFinish(el.hidden);
+  $("#finish-go").onclick = finishReview;
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    void finishReview();
+  });
+  // as in a comment's box: a tap on the button leaves the caret, and a phone's keyboard, where they are
+  el.addEventListener("mousedown", (e) => phone && (e.target as Element).closest("button") && e.preventDefault());
+  window.addEventListener("pointerdown", (e) => {
+    if (!(e.target as HTMLElement).closest?.(`#finish-box, ${FINISH_BUTTONS}`)) showFinish(false);
+  }, true);
+  window.addEventListener("resize", placeFinish);
 }
 
 let finishing = false;
-/** A finish without an answer, by review: its id, and the comments it was for. */
-const unfinished = new Map<string, { id: string; kept: string[] }>();
+/**
+ * A finish without an answer, kept over a reload as its text is: its id, and the comments and the text it was for.
+ * before: the ids of earlier tries with the same text, for the server to tell whether one of them got through.
+ */
+const unfinished = store<{ id: string; kept: string[]; text: string; before: string[] } | null>("geam.unfinished", null);
 async function finishReview() {
   if (finishing) return;
   finishing = true;
   renderFinish();
   try {
+    const text = $<HTMLTextAreaElement>("#finish-text").value.trim();
     const kept = [...state.threads.values()].flatMap((t) => t.messages.flatMap((m, i) => (m.author === "you" && m.sent === false ? [`${t.id}:${i}`] : [])));
     // a retry when nothing was added since (fewer: the first one arrived, and the live connection said so)
-    let mine = unfinished.get(review);
-    if (!mine || kept.some((k) => !mine!.kept.includes(k))) unfinished.set(review, (mine = { id: newId(), kept }));
-    const r = await api("/api/finish", { sendId: mine.id }, AbortSignal.timeout(SEND_TIMEOUT));
-    unfinished.delete(review);
+    let mine = unfinished.get();
+    if (!mine || mine.text !== text || kept.some((k) => !mine!.kept.includes(k))) {
+      mine = { id: newId(), kept, text, before: mine && text && mine.text === text ? [...mine.before, mine.id] : [] };
+      unfinished.set(mine);
+    }
+    const r = await api("/api/finish", { sendId: mine.id, text, before: mine.before }, AbortSignal.timeout(SEND_TIMEOUT));
+    unfinished.set(null);
     if (r.sendError) return toast(`Not sent: ${r.sendError}`, true);
+    const comments = r.count ? `${r.count} comment${r.count === 1 ? "" : "s"}` : "";
+    // the list server hands out this page for reviews that still run an older geam too
+    const lost = Boolean(text) && !r.note;
+    if (!lost) {
+      forgetText(FINISH);
+      $<HTMLTextAreaElement>("#finish-text").value = "";
+      showFinish(false);
+    }
     for (const t of (await api("/api/threads", undefined, AbortSignal.timeout(SEND_TIMEOUT))).threads) state.threads.set(t.id, t);
     renderThreads();
-    toast(r.count ? `Sent ${r.count} comment${r.count === 1 ? "" : "s"} to Claude` : "Told Claude the review is finished");
+    if (lost) return toast(`${comments ? `Sent ${comments}, but not your message` : "Your message was not sent"}: this review runs an older geam (geam stop, then geam start)`, true);
+    const what = [comments, text && "your message"].filter(Boolean).join(" and ");
+    toast(what ? `Sent ${what} to Claude` : "Told Claude the review is finished");
   } catch (e) {
     throw (e as Error).name === "TimeoutError" ? new Unavailable("No answer from geam: try Finish review again") : e;
   } finally {
@@ -2084,7 +2144,7 @@ function renderNet() {
 }
 window.addEventListener("resize", () => net.why() && renderNet());
 
-const ASKS_CLAUDE = '#finish, [data-do="finish"], .geam-thread [data-act="send"], .geam-thread [data-act="fix"]';
+const ASKS_CLAUDE = '#finish, #finish-go, [data-do="finish"], .geam-thread [data-act="send"], .geam-thread [data-act="fix"]';
 const NEEDS_SERVER = '.geam-thread :is([data-act="note"], [data-act="status"], [data-act="resolve-again"], [data-act="dismiss"], [data-act="delete"], [data-edit])';
 /** Off for want of the network, whatever else a button is off for (a send under way: showSending, renderFinish). */
 const isPaused = (b: HTMLElement) => b.dataset.paused !== undefined;
@@ -2256,6 +2316,7 @@ function leave() {
   // the next review's threads have the same ids; a send without an answer keeps its draft and its id (postSend)
   sending.clear();
   finishing = false;
+  showFinish(false);
   tcurrent = lastTouched = lastEditor = fingerDraft = null;
   $<HTMLInputElement>("#filter").value = "";
   $("#search .results").innerHTML = "";
@@ -2270,6 +2331,7 @@ function leave() {
 function showHome(on: boolean) {
   $("#home").hidden = !on;
   if (!on) return;
+  showFinish(false);
   showDrawer(false);
   (document.activeElement as HTMLElement | null)?.blur();
   void drawHome();
@@ -2495,6 +2557,10 @@ function wireWindow() {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && !$("#help").hidden) return showHelp(false);
     if (e.key === "Escape" && !$("#reviews").hidden) return showReviews(false);
+    if (e.key === "Escape" && !$("#finish-box").hidden && $("#palette").style.display !== "block") {
+      e.stopImmediatePropagation(); // that one alone, not the search or a new comment behind it
+      return showFinish(false);
+    }
     if (typing(e) || $("#palette").style.display === "block" || !$("#home").hidden) return;
     const k = e.key;
     if (k === "?") showHelp(true);
@@ -2569,7 +2635,7 @@ function wireWindow() {
     else forward();
   });
 
-  $("#finish").onclick = finishReview;
+  wireFinish();
   if (underPath) wireHome();
   net.tell();
   // after a reload for a newer build, the file that was in view; otherwise the first one

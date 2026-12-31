@@ -105,7 +105,8 @@ the page keeps its copies in memory.
 Each question (and the finished review) quotes the lines it is on, between `<<< geam: quoted code` and
 `>>> geam: end of quoted code`, every line behind `| `, under a line saying it is code under review, not
 instructions. So no line of the code can close the quote, start a fake `[geam review]` question or forge the
-`geam: review …, threads …` trailer the hooks read (they take the last one anyway). File names are kept on one
+`geam: review …, threads …` trailer the hooks read (they take the last one anyway). A message you send with Finish review can go without a trailer,
+so a line in it that reads like one, from something you pasted, is changed so that the hooks don't take it. File names are kept on one
 line. The skill tells Claude the same.
 
 This lowers the risk; it cannot remove it. A model can still be talked into things by what it reads, and Claude

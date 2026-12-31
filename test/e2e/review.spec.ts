@@ -465,6 +465,7 @@ test("comments kept back go to Claude together with Finish review", async ({ pag
   await expect(finish).toHaveText(`Finish review (${before + 1})`);
 
   await finish.click();
+  await page.locator("#finish-go").click();
   await expect(finish).toHaveText("Finish review");
   await expect(thread).not.toContainText("Not sent yet");
   await expect(thread).toContainText("Waiting for Claude");

@@ -107,6 +107,11 @@ you disagree. Then reply in **every** thread with what you did (`geam reply T5` 
 it under the line. The threads follow the code as it changes. Ones whose code you rewrote show as
 Outdated, and that is expected. Finish with one line in the chat saying the comments are dealt with.
 
+"… and a note" means the human also wrote a message on the review as a whole: it stands before the comments, under
+"The human's overall note on the review". Read it first, it can change how you deal with them. It has no thread, so
+no `geam reply`: if it asks something, answer it in the chat; if it asks for a change, make it and say so in the chat.
+`[geam review] Review finished: no comments, only a note.` is that note alone.
+
 `[geam review] Review finished: no further comments.` needs no work. Acknowledge it in one line.
 
 ## When something is off
@@ -124,8 +129,8 @@ Outdated, and that is expected. Finish with one line in the chat saying the comm
 
 ## Never leave a thread unanswered
 
-Every `[geam review]` message gets a `geam reply` in the same turn, before any
-chat text. A chat answer never replaces it.
+Every thread in a `[geam review]` message gets a `geam reply` in the same turn, before any
+chat text. A chat answer never replaces it. Only a finished review's note, which has no thread, is answered in the chat.
 
 When the work finishes later, say so in the thread at once, and reply there again when it is done. Before
 saying anything is finished, check that no thread still waits for an answer.

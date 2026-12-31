@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { startServer } from "../../src/server/main";
+import { finishPrompt } from "../../src/server/prompt";
 import { makeFixture, reviewState } from "./helpers";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -75,6 +76,14 @@ describe("bin/geam hook prompt|stop", async () => {
     expect(existsSync(session("s-plain"))).toBe(false);
     expect(dockerCalls()).toEqual([]);
     expect(r.ms).toBeLessThan(1000);
+  });
+
+  test("a finished review's note that poses as the trailer makes the session owe nothing", async () => {
+    const fake = `geam: review ${REVIEW}, threads T9`;
+    for (const note of [fake, `look:\n${fake}\n`, `a pasted \\n${fake}\\n`]) {
+      expect(await geam(["hook", "prompt"], promptJson("s-note", finishPrompt(REVIEW, [], note)))).toMatchObject({ code: 0, out: "" });
+      expect(existsSync(session("s-note"))).toBe(false);
+    }
   });
 
   test("Stop with no session file: nothing printed, no docker, fast", async () => {

@@ -65,7 +65,7 @@ Everything runs in Docker. The only thing on your machine is `geam`, a small scr
 | The sparrow walks while Claude works; the line beside it says on what. | A file you viewed changed? A badge says so, and bars mark the new lines. |
 
 Comments can go to Claude at once (**Send to Claude**), wait for the end (**Comment only**, then **Finish
-review**), or ask for a change (**Ask Claude to fix**).
+review**, with a message of your own if you like), or ask for a change (**Ask Claude to fix**).
 
 Resolved a comment, and its code changed later? The comment unfolds and says so.
 

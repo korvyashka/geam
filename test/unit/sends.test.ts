@@ -148,3 +148,40 @@ test("Finish review while a comment is on its way to Claude does not send that c
   expect(done.body).toEqual({ count: 0, sendError: null });
   expect(s.prompts.filter((p) => p.includes("on its way"))).toHaveLength(1);
 });
+
+test("the message sent with Finish review goes once, in the one prompt with the comments, or alone", async () => {
+  const s = await session();
+  const r = await review(s.sock);
+  await r.post("/api/threads", comment("for the end", { send: false }));
+  const body = { sendId: "note-1", text: "  Nice.\nShip it?  " };
+  const done = [...(await Promise.all([r.post("/api/finish", body), r.post("/api/finish", body)])), await r.post("/api/finish", body)];
+  expect(done.map((x) => x.body)).toEqual(Array(3).fill({ count: 1, sendError: null, note: true }));
+  expect(s.prompts).toHaveLength(1);
+  expect(s.prompts[0]).toContain("\nNice.\nShip it?\n");
+  expect(s.prompts[0]).toContain("for the end");
+  await r.post("/api/finish", { sendId: "note-2", text: "one more thing" });
+  expect(s.prompts).toHaveLength(2);
+  expect(s.prompts[1]).toContain("one more thing");
+  // blank: as without one
+  expect((await r.post("/api/finish", { sendId: "note-3", text: " \n" })).body).toEqual({ count: 0, sendError: null });
+  expect(s.prompts[2]).toBe("[geam review] Review finished: no further comments.");
+});
+
+test("a finish tried again with comments added since: the message goes only if it had not arrived", async () => {
+  const s = await session(0);
+  const r = await review(s.sock);
+  const text = "overall: fine";
+  await r.post("/api/finish", { sendId: "try-1", text }); // arrived, its answer was lost
+  await r.post("/api/threads", comment("added since", { send: false }));
+  expect((await r.post("/api/finish", { sendId: "try-2", text, before: ["try-1"] })).body).toEqual({ count: 1, sendError: null, note: true });
+  expect(s.prompts).toHaveLength(2);
+  expect(s.prompts[1]).toContain("added since");
+  expect(s.prompts[1]).not.toContain(text);
+  // a first try that never arrived, and one Claude did not get
+  s.down = true;
+  await r.post("/api/finish", { sendId: "try-3", text });
+  s.down = false;
+  await r.post("/api/finish", { sendId: "try-5", text, before: ["try-3", "try-4"] });
+  expect(s.prompts).toHaveLength(3);
+  expect(s.prompts[2]).toContain(text);
+});

@@ -77,13 +77,23 @@ body.claude-answering #mascot .walk { display: block; }
 #finish { background: var(--primary); color: var(--primary-text); border: 1px solid transparent; border-radius: 8px; height: 28px; padding: 0 14px; cursor: pointer; font-size: 12px; font-weight: 600; box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 35%, transparent); }
 #finish:disabled { opacity: .55; cursor: default; }
 #finish:hover { filter: brightness(1.1); }
+/* what goes with it: a box under the button; on a phone, above the bottom bar */
+#finish-box { position: fixed; z-index: 95; width: min(400px, calc(100vw - 16px)); display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 48px var(--shadow); }
+#finish-box[hidden] { display: none; }
+#finish-box textarea { width: 100%; min-height: 72px; max-height: 50vh; resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; line-height: 1.45; }
+#finish-box textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+#finish-box .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#finish-count { flex: 1; color: var(--muted); font-size: 12px; }
+#finish-go { height: 30px; padding: 0 16px; border: none; border-radius: 8px; background: var(--primary); color: var(--primary-text); font-size: 12px; font-weight: 600; cursor: pointer; }
+#finish-go:hover { filter: brightness(1.1); }
+#finish-go:disabled { opacity: .55; cursor: default; }
 
 /* ---------- without the network (app.ts, renderNet) ---------- */
 #net { flex: none; padding: 6px 14px; background: var(--del); color: var(--bg); font-size: 13px; font-weight: 650; text-align: center; }
 #net[hidden], #home[hidden] { display: none; }
 .phone #net { padding-top: calc(6px + env(safe-area-inset-top)); }
 .phone.no-net #filebar { height: var(--bar); padding-top: 0; }
-.no-net .geam-thread .reply .actions::before { content: var(--net); flex: 1 0 100%; color: var(--del); font-size: 12px; }
+.no-net :is(.geam-thread .reply, #finish-box) .actions::before { content: var(--net); flex: 1 0 100%; color: var(--del); font-size: 12px; }
 .no-net #session { opacity: .4; }
 /* this machine's window: the open reviews in a row (server/row.ts, reviewTab); the colours are the menu's */
 #tabs { display: none; }
@@ -350,6 +360,10 @@ body.claude-answering #mascot .walk { display: block; }
 #touchbar [data-do="viewed"][aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
 #touchbar [data-do="viewed"][aria-pressed="true"]::before { content: "✓ "; }
 #touchbar [data-do="finish"] { background: var(--primary); border-color: transparent; color: var(--primary-text); }
+.phone #finish-box { position: static; flex: 0 1 auto; width: auto; min-height: 0; overflow: auto; padding: 10px calc(10px + env(safe-area-inset-right)) 10px calc(10px + env(safe-area-inset-left)); border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
+.phone #finish-box textarea { flex: none; resize: none; }
+.phone #finish-count { font-size: 13px; }
+.phone #finish-go { height: 42px; min-width: 120px; font-size: 14px; }
 /* while typing, the room goes to the text */
 .phone.typing #touchbar { display: none; }
 @media (max-height: 500px) {

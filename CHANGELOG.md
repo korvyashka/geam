@@ -32,6 +32,8 @@ A release takes its notes from the section named after its version (`## 0.1.0`, 
 
 ### Added
 
+- A message with **Finish review**: the button opens a small box for it. Claude gets it as your note on the whole
+  review, before the comments, and answers it in the chat. It is optional: click, then Ctrl+Enter, finishes as before.
 - Close a review from the window: the × on its tab, a middle click on the tab, or the × beside it in **Reviews** and in
   the list. It ends as with `geam stop`; with open threads, or comments not sent, it asks first, and all of them are
   kept. The window turns to the next review, or to the list when none is left. The row of tabs now shows with a single
