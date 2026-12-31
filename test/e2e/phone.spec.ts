@@ -231,9 +231,37 @@ for (const [how, viewport] of [["upright", UPRIGHT], ["on its side", SIDEWAYS]] 
 test("inputs are 16px or more: iOS zooms the page in on anything smaller", async ({ page, request }) => {
   const id = await thread(request, "pkg/main.py", 4);
   await open(page, "main.py");
-  for (const s of [`.geam-thread[data-thread="${id}"] textarea`, "#filter", "#search input"])
+  for (const s of [`.geam-thread[data-thread="${id}"] textarea`, "#filter", "#search input", "#finish-text"])
     expect(parseFloat(await page.locator(s).first().evaluate((el) => getComputedStyle(el).fontSize)), s).toBeGreaterThanOrEqual(16);
 });
+
+for (const [how, viewport, left] of [["upright", UPRIGHT, 844 - 336], ["on its side", SIDEWAYS, 390 - 209]] as const)
+  test(`${how}: the Finish box is above the bottom bar, and above the keyboard`, async ({ page, request }) => {
+    await page.setViewportSize(viewport);
+    await thread(request, "pkg/main.py", 4);
+    await open(page, "main.py");
+    await page.locator('#touchbar [data-do="finish"]').tap();
+    const text = page.locator("#finish-text");
+    await expect(text).toBeFocused();
+    for (const part of ["#finish-text", "#finish-count", "#finish-go", "#touchbar"]) await expect(page.locator(part)).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: `/results/finish-box-phone${viewport === UPRIGHT ? "" : "-side"}.png` });
+    await keyboard(page, viewport.height - left);
+    await text.fill("Looks good.\n\nOne question:\nwhy now?\nand why here?");
+    await page.waitForTimeout(300);
+    for (const part of ["#finish-text", "#finish-count", "#finish-go"]) {
+      const b = (await page.locator(part).boundingBox())!;
+      expect(b.y, part).toBeGreaterThanOrEqual(0);
+      expect(b.y + b.height, part).toBeLessThanOrEqual(left);
+    }
+    await page.screenshot({ path: `/results/finish-box-phone-keyboard${viewport === UPRIGHT ? "" : "-side"}.png` });
+    // a tap outside puts it away, the text kept
+    await page.touchscreen.tap(200, 8);
+    await expect(page.locator("#finish-box")).toBeHidden();
+    await keyboard(page, 0);
+    await page.locator('#touchbar [data-do="finish"]').tap();
+    await expect(text).toHaveValue(/why now/);
+    await text.fill("");
+  });
 
 test("reading code never brings the keyboard up: a tap on it focuses nothing that can be typed in", async ({ page }) => {
   await open(page, "main.py");
@@ -436,6 +464,8 @@ test("the bottom bar walks files, changes and threads, ticks Viewed and finishes
 
   await expect(bar("finish")).toContainText("2");
   await bar("finish").tap();
+  await expect(page.locator("#finish-count")).toContainText("2 comments");
+  await page.locator("#finish-go").tap();
   await expect(page.locator(".toast")).toContainText("Sent 2 comments to Claude");
 });
 

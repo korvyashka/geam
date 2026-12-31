@@ -148,47 +148,157 @@ export function sendTests(phone: boolean) {
     expect(promptsWith(text)).toBe(1);
   });
 
+  const finishButton = (page: Page) => page.locator(phone ? '#touchbar [data-do="finish"]' : "#finish");
+  const finishBox = (page: Page) => page.locator("#finish-box");
+  const note = (page: Page) => page.locator("#finish-text");
+  const go = (page: Page) => page.locator("#finish-go");
+  async function openFinish(page: Page) {
+    if (phone) await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await press(finishButton(page));
+    await expect(note(page)).toBeFocused();
+  }
+  /** A comment kept back for Finish review. */
+  async function keepBack(page: Page, text: string) {
+    await press(button(await draft(page, text), "note"));
+    await expect(thread(page, text)).toContainText("Not sent yet");
+  }
+
   test("Finish review tapped three times finishes once", async ({ page }) => {
     const text = `finish ${Date.now()}`;
     await open(page);
-    await press(button(await draft(page, text), "note"));
-    await expect(thread(page, text)).toContainText("Not sent yet");
-    const finish = page.locator(phone ? '#touchbar [data-do="finish"]' : "#finish");
-    if (phone) await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await keepBack(page, text);
     const had = promptsWith("Review finished");
     const net = await slow(page, /\/api\/finish$/, "request");
-    await press(finish);
-    await expect(finish).toBeDisabled();
-    await expect(finish).toHaveText("Sending…");
-    await again(page, finish);
+    await openFinish(page);
+    await expect(page.locator("#finish-count")).toContainText("1 comment");
+    await press(go(page));
+    for (const b of [go(page), finishButton(page)]) {
+      await expect(b).toBeDisabled();
+      await expect(b).toHaveText("Sending…");
+    }
+    await again(page, go(page));
+    await note(page).focus();
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(150);
     expect(net.count).toBe(1);
     net.release();
-    await expect(page.locator(".toast")).toContainText("Sent");
-    await expect(finish).toBeEnabled();
-    await expect(finish).toHaveText("Finish review");
+    await expect(page.locator(".toast")).toHaveText("Sent 1 comment to Claude");
+    await expect(finishBox(page)).toBeHidden();
+    await expect(finishButton(page)).toBeEnabled();
+    await expect(finishButton(page)).toHaveText("Finish review");
     expect(promptsWith("Review finished")).toBe(had + 1);
     expect(promptsWith(text)).toBe(1);
   });
 
-  test("the answer to Finish review is lost: trying again does not tell Claude twice", async ({ page }) => {
+  test("a message with Finish review: before the comments, line breaks kept, and gone from the box once sent", async ({ page }) => {
+    const text = `with a note ${Date.now()}`;
+    await open(page);
+    await keepBack(page, text);
+    await openFinish(page);
+    await note(page).fill(`${text}: fine\n\nwhy so late?`);
+    await page.screenshot({ path: `/results/finish-box-${phone ? "webkit" : "desktop"}.png` });
+    await page.keyboard.press("Control+Enter");
+    await expect(page.locator(".toast")).toHaveText("Sent 1 comment and your message to Claude");
+    await expect(finishBox(page)).toBeHidden();
+    const sent = prompts().filter((p) => p.includes(text));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(`\n${text}: fine\n\nwhy so late?\n`);
+    expect(sent[0].indexOf("why so late?")).toBeLessThan(sent[0].indexOf("pkg/util.py line 1"));
+    await openFinish(page);
+    await expect(note(page)).toHaveValue("");
+  });
+
+  test("Esc closes the Finish box and keeps the text, over a reload too; without comments the message goes alone", async ({ page }) => {
+    const text = `alone ${Date.now()}`;
+    await open(page);
+    await openFinish(page);
+    await note(page).fill(text);
+    await page.keyboard.press("Escape");
+    await expect(finishBox(page)).toBeHidden();
+    await openFinish(page);
+    await expect(note(page)).toHaveValue(text);
+    await open(page);
+    await openFinish(page);
+    await expect(note(page)).toHaveValue(text);
+    expect(promptsWith(text)).toBe(0);
+    await page.keyboard.press(phone ? "Meta+Enter" : "Control+Enter");
+    await expect(page.locator(".toast")).toHaveText("Sent your message to Claude");
+    expect(promptsWith(text)).toBe(1);
+  });
+
+  test("the answer to Finish review is lost: trying again does not tell Claude twice, after a reload either", async ({ page }) => {
     const text = `finish lost ${Date.now()}`;
     await open(page);
-    await press(button(await draft(page, text), "note"));
-    await expect(thread(page, text)).toContainText("Not sent yet");
-    const finish = page.locator(phone ? '#touchbar [data-do="finish"]' : "#finish");
-    if (phone) await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await keepBack(page, text);
     const had = promptsWith("Review finished");
     const net = await slow(page, /\/api\/finish$/, "answer");
     net.lose = true;
     net.release();
-    await press(finish);
+    await openFinish(page);
+    await note(page).fill("my note");
+    await press(go(page));
     await expect(page.locator(".toast.bad")).toBeVisible();
     await expect(thread(page, text)).not.toContainText("Not sent yet"); // by the live connection
+    await expect(note(page)).toHaveValue("my note");
+    await expect(go(page)).toBeEnabled();
+    await open(page);
+    await openFinish(page);
+    await expect(note(page)).toHaveValue("my note");
     net.lose = false;
-    await press(finish);
+    await press(go(page));
     await expect(page.locator(".toast", { hasText: "to Claude" })).toBeVisible();
     expect(net.count).toBe(2);
+    expect(net.ids[1]).toBe(net.ids[0]);
     expect(promptsWith("Review finished")).toBe(had + 1);
+  });
+
+  test("the answer to Finish review is lost and the message changed: the new one goes too", async ({ page }) => {
+    const text = `note changed ${Date.now()}`;
+    await open(page);
+    const net = await slow(page, /\/api\/finish$/, "answer");
+    net.lose = true;
+    net.release();
+    await openFinish(page);
+    await note(page).fill(text);
+    await press(go(page));
+    await expect(page.locator(".toast.bad")).toBeVisible();
+    await expect(go(page)).toBeEnabled();
+    net.lose = false;
+    await note(page).fill(`${text} and more`);
+    await press(go(page));
+    await expect(finishBox(page)).toBeHidden();
+    expect(promptsWith(`${text} and more`)).toBe(1);
+    expect(net.ids[1]).not.toBe(net.ids[0]);
+  });
+
+  test("the answer to Finish review is lost and a comment added: the comment goes, the message not again", async ({ page }) => {
+    const text = `added ${Date.now()}`;
+    await open(page);
+    const net = await slow(page, /\/api\/finish$/, "answer");
+    net.lose = true;
+    net.release();
+    await openFinish(page);
+    await note(page).fill(`the note, ${text}`);
+    await press(go(page));
+    await expect(page.locator(".toast.bad")).toBeVisible();
+    await page.keyboard.press("Escape");
+    net.lose = false;
+    await keepBack(page, text);
+    await openFinish(page);
+    await press(go(page));
+    await expect(finishBox(page)).toBeHidden();
+    expect(promptsWith(`the note, ${text}`)).toBe(1);
+    expect(promptsWith(text)).toBe(2); // the note's, the comment's
+  });
+
+  test("a review that runs an older geam does not take the message: it says so, and the text stays", async ({ page }) => {
+    await open(page);
+    await page.route(/\/api\/finish$/, (r) => r.fulfill({ json: { count: 0, sendError: null } }));
+    await openFinish(page);
+    await note(page).fill("for nobody");
+    await press(go(page));
+    await expect(page.locator(".toast.bad")).toContainText("older geam");
+    await expect(note(page)).toHaveValue("for nobody");
   });
 
   for (const [what, held] of [["the request", "request"], ["the answer", "answer"]] as const)

@@ -212,6 +212,29 @@ export function offlineTests(o: { phone: boolean; origin: string; code: string }
     expect(prompts().split(text)).toHaveLength(2);
   });
 
+  test("offline with the Finish box open: it says why it cannot go, keeps the text, and sends it once the network is back", async ({ page, context }) => {
+    const text = `note on a train ${Date.now()}`;
+    await open(page, A);
+    await kept(page, A.key);
+    await press(page, o.phone ? '#touchbar [data-do="finish"]' : "#finish");
+    const note = page.locator("#finish-text");
+    const go = page.locator("#finish-go");
+    await note.fill(text);
+    await context.setOffline(true);
+    await expect(go).toBeDisabled();
+    await expect(go).toHaveAttribute("title", NO_NET);
+    await note.press("Control+Enter");
+    await expect(page.locator(".toast.bad")).toContainText(NO_NET);
+    await expect(note).toHaveValue(text);
+    await context.setOffline(false);
+    await expect(go).toBeEnabled({ timeout: 15_000 });
+    await expect(note).toHaveValue(text);
+    expect(prompts()).not.toContain(text);
+    await press(page, "#finish-go");
+    await expect(page.locator("#finish-box")).toBeHidden();
+    expect(prompts().split(text)).toHaveLength(2);
+  });
+
   test("the network goes while a comment is on its way: if it had arrived, it is not there to send again", async ({ page, context, request }) => {
     const id = await comment(request, A, "pkg/util.py", 2, "why hello?");
     await open(page, A);

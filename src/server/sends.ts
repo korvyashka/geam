@@ -44,6 +44,11 @@ export class SendLog {
     return turn;
   }
 
+  /** Did a send with one of these ids get through? */
+  did(ids: unknown): boolean {
+    return Array.isArray(ids) && this.done.some((e) => ids.includes(e.id));
+  }
+
   private save() {
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;

@@ -114,6 +114,7 @@ test("questions sent together share the change, and each answer says so", async 
   const a = await comment(page, 1, "Together one", "Comment only");
   const b = await comment(page, 1, "Together two", "Comment only");
   await page.locator("#finish").click();
+  await page.locator("#finish-go").click();
   await expect(a).not.toContainText("Not sent yet", { timeout: 15_000 });
   const [ia, ib] = [(await a.getAttribute("data-thread"))!, (await b.getAttribute("data-thread"))!];
   claudeEdits();

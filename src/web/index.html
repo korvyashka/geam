@@ -27,7 +27,7 @@
     <span class="font"><button id="font-down" title="Smaller (Ctrl+−)">A−</button><button id="font-up" title="Bigger (Ctrl+=)">A+</button></span>
     <label class="toggle"><input type="checkbox" id="split" checked /> split</label>
     <span id="tnav" title="Walk the comments (t / Shift+T)"><button id="tnav-prev" title="Previous comment (Shift+T)">‹</button><button id="tnav-mode"></button><button id="tnav-next" title="Next comment (t)">›</button></span>
-    <button id="finish">Finish review</button>
+    <button id="finish" aria-haspopup="dialog" aria-expanded="false">Finish review</button>
     <span id="session" class="pill"></span>
     <span id="conn" class="pill"></span>
     <button id="help-btn" title="Controls (?)">?</button>
@@ -51,6 +51,10 @@
       <button id="sel-def" style="display:none">Go to definition</button>
     </section>
     <div id="scrim"></div>
+  </div>
+  <div id="finish-box" role="dialog" aria-label="Finish review" hidden>
+    <textarea id="finish-text" rows="3" placeholder="A message to Claude (optional)" aria-describedby="finish-count"></textarea>
+    <div class="actions"><span id="finish-count"></span><button id="finish-go">Finish</button></div>
   </div>
   <nav id="touchbar">
     <span class="walk-by"><button data-do="change-prev" aria-label="Previous change">↑</button><span>Change</span><button data-do="change-next" aria-label="Next change">↓</button></span>

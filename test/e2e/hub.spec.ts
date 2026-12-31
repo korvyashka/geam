@@ -55,6 +55,31 @@ test("geam start turns the open window to the new review, without loading the pa
   expect(await page.evaluate(() => (window as any).__csp ?? [])).toEqual([]);
 });
 
+test("the message for Finish review is kept for each review", async ({ page }) => {
+  await openHub(page, A);
+  const note = page.locator("#finish-text");
+  await page.locator("#finish").click();
+  await note.fill("for the first");
+  await tab(page, B).click();
+  await expect(page).toHaveURL(`${hub}/r/${B.key}/`);
+  await expect(page.locator("#conn")).toHaveText("live");
+  await expect(page.locator("#finish-box")).toBeHidden();
+  await page.locator("#finish").click();
+  await expect(note).toHaveValue("");
+  await note.fill("for the second");
+  await tab(page, A).click();
+  await expect(page).toHaveURL(`${hub}/r/${A.key}/`);
+  await expect(page.locator("#conn")).toHaveText("live");
+  await page.locator("#finish").click();
+  await expect(note).toHaveValue("for the first");
+  const before = readFileSync("/work/prompts.jsonl", { encoding: "utf8", flag: "a+" }).length;
+  await page.locator("#finish-go").click();
+  await expect(page.locator("#finish-box")).toBeHidden();
+  const sent = readFileSync("/work/prompts.jsonl", "utf8").slice(before);
+  expect(sent).toContain("for the first");
+  expect(sent).not.toContain("for the second");
+});
+
 test("an answer in another review marks it in the row and in the window's title", async ({ page, request }) => {
   const id = await comment(request, B, "pkg/util.py", 1, "and here?");
   await openHub(page, A);

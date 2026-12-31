@@ -47,19 +47,34 @@ export function questionPrompt(review: string, t: Thread, text: string, fix = fa
   ].join("\n");
 }
 
-export function finishPrompt(review: string, items: { thread: Thread; messages: { text: string }[] }[]): string {
-  if (!items.length) return "[geam review] Review finished: no further comments.";
+/**
+ * The human's note on the whole review. It can go without a trailer after it, so a line in it that reads like one (a
+ * pasted question) is broken by a second space: neither parseTrailer nor bin/geam's hook takes that.
+ */
+const noteText = (note: string) =>
+  note.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/geam: review (?=[0-9a-z-]+, threads T)/g, "geam:  review ");
+
+/** note: what the human wrote on the review as a whole, "" for nothing. */
+export function finishPrompt(review: string, items: { thread: Thread; messages: { text: string }[] }[], note = ""): string {
+  const head = ["The human's overall note on the review, on no thread:", noteText(note), ""];
+  const answer = "If the note asks something, answer the note in the chat: it has no thread in the review page.";
+  if (!items.length)
+    return note
+      ? ["[geam review] Review finished: no comments, only a note.", "", ...head, answer].join("\n")
+      : "[geam review] Review finished: no further comments.";
   const parts = items.map(({ thread: t, messages }) => {
     const side = t.side === "old" ? " (old side)" : "";
     const code = quoteCode(t);
     return [`${t.id} ${oneLine(t.path)} ${where(t)}${side}:`, messages.map((m) => m.text).join("\n\n"), ...code].join("\n");
   });
   return [
-    `[geam review] Review finished: ${items.length} comment${items.length === 1 ? "" : "s"}.`,
+    `[geam review] Review finished: ${items.length} comment${items.length === 1 ? "" : "s"}${note ? " and a note" : ""}.`,
     "",
+    ...(note ? [...head, "The comments:", ""] : []),
     parts.join("\n\n"),
     "",
     "Make the changes they ask for, or answer them. Answer each in the review page: `geam reply <id>` with the answer on stdin.",
+    ...(note ? [answer] : []),
     "",
     trailer(review, items.map((i) => i.thread.id)),
   ].join("\n");

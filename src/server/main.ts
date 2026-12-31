@@ -248,17 +248,20 @@ export async function startServer(o: Options) {
     if (p === "/api/threads" && req.method === "GET")
       return json({ threads: threads.list(), unsent: threads.unsent().reduce((n, x) => n + x.messages.length, 0) });
     if (p === "/api/finish" && req.method === "POST") {
+      const text = String(body.text ?? "").trim();
       const { count, error } = await sends.once(body.sendId, async () => {
         const items = threads.unsent();
         await fixes.asked(items.map((i) => i.thread.id), base, items.map((i) => i.thread.path)).catch(() => {});
-        const error = await deliver(finishPrompt(review, items));
+        // before: earlier tries with this text, whose answers were lost. One that got through took the text along.
+        const error = await deliver(finishPrompt(review, items, sends.did(body.before) ? "" : text));
         if (!error) {
           threads.markSent();
           for (const { thread } of items) broadcast({ type: "thread", thread });
         }
         return { count: items.length, error, undone: Boolean(error) };
       });
-      return json({ count, sendError: error });
+      // note: an older geam does not know of the text, and the page must not take it for sent
+      return json({ count, sendError: error, ...(text && { note: true }) });
     }
     if (p === "/api/threads" && req.method === "POST") {
       const anchor = { path: safePath(body.path), side: (body.side === "old" ? "old" : "new") as "old" | "new", line: body.line, endLine: body.endLine ?? body.line };
